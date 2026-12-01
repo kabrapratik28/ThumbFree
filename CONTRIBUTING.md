@@ -25,10 +25,11 @@ change touches.
 From the repository root:
 
 ```sh
-python3 tools/check-agent-docs.py   # the rules for AGENTS.md and CLAUDE.md files
+python3 tools/check-agent-docs.py    # the rules for AGENTS.md and CLAUDE.md files
+python3 tools/make-sounds.py --check # the start and stop sound files against the script that makes them (needs numpy)
 cd android
-./gradlew :app:assembleDebug        # build the debug APK
-./gradlew :app:testDebugUnitTest    # host tests, no device needed
+./gradlew :app:assembleDebug         # build the debug APK
+./gradlew :app:testDebugUnitTest     # host tests, no device needed
 ```
 
 Device tests run on an arm64 emulator with Android 13 or newer and a Google Play image. From the repository root, name

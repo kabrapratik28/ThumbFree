@@ -50,6 +50,8 @@ import io.github.kabrapratik28.thumbfree.core.models.Catalog
 import io.github.kabrapratik28.thumbfree.core.models.ModelFile
 import io.github.kabrapratik28.thumbfree.core.session.BubbleStyle
 import io.github.kabrapratik28.thumbfree.core.session.ChipAction
+import io.github.kabrapratik28.thumbfree.core.session.SoundCues
+import io.github.kabrapratik28.thumbfree.core.session.State
 import io.github.kabrapratik28.thumbfree.core.session.TouchOutput
 import io.github.kabrapratik28.thumbfree.core.text.CustomWords
 import io.github.kabrapratik28.thumbfree.data.Dictation
@@ -76,6 +78,7 @@ class MainActivity : ComponentActivity() {
     private var bubbleStyle by mutableStateOf(AppGraph.settings.bubbleStyle)
     private var bubblePlaced by mutableStateOf(AppGraph.settings.bubbleSpot != null) // dropped by the owner somewhere
     private var bubbleSnap by mutableStateOf(AppGraph.settings.bubbleSnap)
+    private var soundCues by mutableStateOf(AppGraph.settings.soundCues)
     private var dictionaryHint by mutableStateOf(false) // Home's one-time card, up for this visit
     private var checkHint = false // a visit began: the next history read decides whether the card shows
     private var retention by mutableStateOf(AppGraph.settings.retention)
@@ -241,6 +244,8 @@ class MainActivity : ComponentActivity() {
                                         bubbleStyle = bubbleStyle, onBubbleStyle = ::changeBubble,
                                         bubblePlaced = bubblePlaced, bubbleSnap = bubbleSnap, onBubbleSnap = ::snapBubble,
                                         onResetBubblePosition = ::resetBubblePosition,
+                                        soundCues = soundCues, onSoundCues = ::changeSounds,
+                                        onPlaySounds = ::playSounds,
                                         wordCount = words.size, onDictionary = { tab = Tab.DICTIONARY },
                                         retention = retention, storageBytes = storage, onRetention = ::changeRetention,
                                         showRetention = showRetention, onRetentionShown = { showRetention = false },
@@ -626,6 +631,21 @@ class MainActivity : ComponentActivity() {
         AppGraph.settings.bubbleSpot = null
         bubblePlaced = false
         AppGraph.ports.bubbleSettingsChanged()
+    }
+
+    // Saved, and the player loads the chosen pair at once (it loads nothing while they are off), so the next take's sounds
+    // find their files ready. The volume and the set apply from the next sound, which reads them when it plays. Turned
+    // off, they stop at once, a preview's stop with them.
+    private fun changeSounds(cues: SoundCues) {
+        AppGraph.settings.soundCues = cues
+        soundCues = cues
+        AppGraph.sounds.prepare(cues)
+        if (!cues.on) AppGraph.sounds.hush()
+    }
+
+    // Not while a take is live: its mic may be open, or about to open, and would record the preview.
+    private fun playSounds() {
+        if (AppGraph.controller.state == State.Idle) AppGraph.sounds.preview(soundCues)
     }
 
     // The next take loads it, as after an idle unload; a take already running keeps its model. Settings offers only a

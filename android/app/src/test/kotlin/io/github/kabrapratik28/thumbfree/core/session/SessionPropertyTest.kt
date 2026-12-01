@@ -12,6 +12,7 @@ class SessionPropertyTest {
     @Test
     fun randomSequencesKeepInvariants() {
         val visited = mutableSetOf<Class<*>>()
+        val sounds = mutableSetOf<SoundKind>()
         for (seed in 0 until 10_000) {
             val random = Random(seed)
             val events = mutableListOf<Event>()
@@ -29,6 +30,9 @@ class SessionPropertyTest {
             val recorded = mutableSetOf<String>() // ids that reached Recording
             val engineEnded = mutableSetOf<String>() // ids whose queue session was finished, aborted or deleted
             val serviceGone = mutableSetOf<String>() // ids that were live when the accessibility service went
+            val startSounded = mutableSetOf<String?>() // takes (Session.sessionId) that got their start sound
+            val stopSounded = mutableSetOf<String?>() // takes that got their stop sound
+            val endedQuietly = mutableSetOf<String?>() // takes a mic failure, a call or the system stopping the mic ended
 
             repeat(60) {
                 val before = machine.state
@@ -44,6 +48,11 @@ class SessionPropertyTest {
                 // The tail's capture closes when the machine leaves Stopping.
                 if (before is Stopping && state !is Stopping) capturing -= before.id
                 if (event == ServiceGone && live != null) serviceGone += live
+                // While it records or in its tail. Arming ignores a StopRequested: the controller fails a take that is
+                // still arming with CaptureFailed instead, and that discards it.
+                val quietEnd = event is CaptureFailed ||
+                    event is StopRequested && (event.reason == Code.CALL || event.reason == Code.FOREGROUND_STOPPED)
+                if (quietEnd && !stale && (before is Recording || before is Stopping)) endedQuietly += live
                 for (effect in effects) when (effect) {
                     is StartCapture -> {
                         check(capturing.isEmpty()) { "1. $effect while $capturing captures" }
@@ -87,6 +96,26 @@ class SessionPropertyTest {
                         if (event == Cancel && effect.outcome == Outcome.CANCELLED) cancelled += effect.id
                         ended.merge(effect.id, 1, Int::plus)
                     }
+                    is Sound -> {
+                        sounds += effect.kind
+                        when (effect.kind) {
+                            // The mic just got ready for this take, once.
+                            SoundKind.START -> {
+                                check(before is Arming && state is Recording) { "11. $effect in $before -> $state" }
+                                check(startSounded.add(live)) { "11. a second $effect for $live" }
+                            }
+                            // Only the tail's end, when the mic is closed: the sound can't land in the take. Once,
+                            // after the start sound, and never for a cancelled take, nor one a mic failure, a call or
+                            // the system stopping the mic ended, before or during its tail.
+                            SoundKind.STOP -> {
+                                check(event is TailDone && before is Stopping) { "11. $effect on $event in $before" }
+                                check(live in startSounded) { "11. $effect for $live before its start sound" }
+                                check(live !in cancelled) { "11. $effect for $live after a Cancel ended it" }
+                                check(live !in endedQuietly) { "11. $effect for $live after it ended quietly" }
+                                check(stopSounded.add(live)) { "11. a second $effect for $live" }
+                            }
+                        }
+                    }
                     else -> {}
                 }
                 if (state is Recording) recorded += state.id
@@ -106,6 +135,8 @@ class SessionPropertyTest {
         }
         // Every state is reached, so the invariants are not checked on a machine that never leaves Idle.
         assertThat(visited).hasSize(6)
+        // Both sounds are asked for, so the sound checks are not vacuous either.
+        assertThat(sounds).containsExactly(SoundKind.START, SoundKind.STOP)
     }
 
     /** A random event, and whether it carries the stale take id "old". */
@@ -122,7 +153,10 @@ class SessionPropertyTest {
             6 -> FirstBuffer(id)
             7 -> ArmingTimeout(id)
             8 -> CaptureFailed(id, Code.MIC_UNAVAILABLE)
-            9 -> StopRequested(id, Code.TAKE_LIMIT)
+            // Our stops owe the stop sound; a call or the system stopping the mic does not, and takes back one owed.
+            9 -> StopRequested(
+                id, listOf(Code.TAKE_LIMIT, Code.LOCKED_SILENCE, Code.CALL, Code.FOREGROUND_STOPPED).random(random),
+            )
             10 -> TailDone(id, random.nextBoolean(), random.nextLong(0, 100_001))
             11 -> ModelLoading(id)
             12 -> ChunkDone(id, 1, 2)

@@ -262,6 +262,13 @@ class Recorder(
                     emptySince = -1L
                     if (!began) {
                         began = true
+                        // A mic silenced from its first read hears nothing: the take fails before it says the mic is
+                        // ready, so no haptic tick or start sound comes just before MIC_SILENCED. Its samples are in
+                        // the ring.
+                        if (source.silenced) {
+                            fail(Code.MIC_SILENCED)
+                            break
+                        }
                         listener.onFirstBuffer()
                     }
                 } else if (began) {

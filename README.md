@@ -180,7 +180,7 @@ Simulator builds need no Apple team. [ios/README.md](ios/README.md) has the feat
 | `third_party/transcribe.cpp`, `third_party/patches/` | The Android app's speech engine (a git submodule) and our patch series for it |
 | `testdata/public-bench/` | Public test clips with their reference texts |
 | `docs/` | Benchmarks, decisions, the brand kit and the privacy policy |
-| `tools/` | Checks for the whole repository, and a Mac check of the engine patches |
+| `tools/` | Checks for the whole repository, the maker of the start and stop sounds, and a Mac check of the engine patches |
 | `AGENTS.md` | Instructions for contributors and AI agents, with one per folder that has its own rules |
 
 ## Contributing

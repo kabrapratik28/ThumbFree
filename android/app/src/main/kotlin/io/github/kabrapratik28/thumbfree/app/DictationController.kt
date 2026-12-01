@@ -11,6 +11,7 @@ import io.github.kabrapratik28.thumbfree.core.session.Machine
 import io.github.kabrapratik28.thumbfree.core.session.Mode
 import io.github.kabrapratik28.thumbfree.core.session.Outcome
 import io.github.kabrapratik28.thumbfree.core.session.Session
+import io.github.kabrapratik28.thumbfree.core.session.SoundKind
 import io.github.kabrapratik28.thumbfree.core.session.State
 import io.github.kabrapratik28.thumbfree.core.session.TouchOutput
 import io.github.kabrapratik28.thumbfree.core.text.CustomWords
@@ -46,6 +47,11 @@ interface DictationPorts {
     fun insert(id: String, text: String, autoInsert: Boolean)
     fun saveOutcome(id: String, outcome: Outcome, code: Code?)
     fun haptic(kind: HapticKind)
+    /**
+     * A start or stop sound is due; the port plays it if the saved settings, the ringer mode and the audio mode allow
+     * (no call, voice chat or ringing phone).
+     */
+    fun sound(kind: SoundKind)
     fun render(ui: BubbleUi)
     fun schedule(id: String, kind: TimerKind, delayMs: Long)
     fun cancelTimers(id: String)
@@ -331,6 +337,7 @@ class DictationController(
             }
             is Effect.DeleteSession -> ports.deleteSession(effect.id)
             is Effect.Haptic -> ports.haptic(effect.kind)
+            is Effect.Sound -> ports.sound(effect.kind)
             is Effect.Message -> {
                 // A take leaves Recording with a message only when it stopped for a reason: limit, call, capture failure.
                 if (before is State.Recording) stopReasons[before.id] = effect.code

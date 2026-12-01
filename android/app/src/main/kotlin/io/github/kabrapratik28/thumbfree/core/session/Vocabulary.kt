@@ -16,6 +16,9 @@ enum class Outcome { INSERTED, UNVERIFIED, NOT_INSERTED, NO_SPEECH, CANCELLED, F
 /** The haptic cues a state change can ask for. */
 enum class HapticKind { TICK, STOP, CONFIRM, REJECT }
 
+/** The sound cues a state change can ask for. */
+enum class SoundKind { START, STOP }
+
 /**
  * Actions a chip can offer; which ones depend on the [Code]. [OPEN_SPEECH] is the not-ready panel's (BubbleUi.NotReady):
  * it opens the app's speech models, outside any take.

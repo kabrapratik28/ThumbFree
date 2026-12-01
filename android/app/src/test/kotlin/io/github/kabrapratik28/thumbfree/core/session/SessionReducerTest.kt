@@ -35,13 +35,16 @@ class SessionReducerTest {
 
     @Test
     fun firstBufferWhileHeldRecordsHold() {
-        step(Arming("s1"), FirstBuffer("s1"), Recording("s1", Mode.HOLD), Haptic(HapticKind.TICK))
+        step(
+            Arming("s1"), FirstBuffer("s1"), Recording("s1", Mode.HOLD),
+            Haptic(HapticKind.TICK), Sound(SoundKind.START),
+        )
     }
 
     @Test
     fun tapBeforeFirstBufferLocksOnReady() {
         val locking = step(Arming("s1"), Release(120), Arming("s1", lockOnReady = true))
-        step(locking, FirstBuffer("s1"), Recording("s1", Mode.LOCKED), Haptic(HapticKind.TICK))
+        step(locking, FirstBuffer("s1"), Recording("s1", Mode.LOCKED), Haptic(HapticKind.TICK), Sound(SoundKind.START))
     }
 
     @Test
@@ -91,7 +94,10 @@ class SessionReducerTest {
 
     @Test
     fun holdReleaseAtThresholdStops() {
-        step(Recording("s1", Mode.HOLD), Release(300), Stopping("s1"), StartTail("s1"), Haptic(HapticKind.STOP))
+        step(
+            Recording("s1", Mode.HOLD), Release(300), Stopping("s1", stopSound = true),
+            StartTail("s1"), Haptic(HapticKind.STOP),
+        )
     }
 
     @Test
@@ -107,20 +113,42 @@ class SessionReducerTest {
 
     @Test
     fun pressWhileLockedStops() {
-        step(Recording("s1", Mode.LOCKED), Press("s2"), Stopping("s1"), StartTail("s1"), Haptic(HapticKind.STOP))
+        step(
+            Recording("s1", Mode.LOCKED), Press("s2"), Stopping("s1", stopSound = true),
+            StartTail("s1"), Haptic(HapticKind.STOP),
+        )
     }
 
     @Test
     fun touchCancelledDuringHoldHoldsBackInsert() {
-        step(Recording("s1", Mode.HOLD), TouchCancelled, Stopping("s1", autoInsert = false), StartTail("s1"))
+        step(
+            Recording("s1", Mode.HOLD), TouchCancelled, Stopping("s1", autoInsert = false, stopSound = true),
+            StartTail("s1"),
+        )
     }
 
     @Test
     fun stopRequestedStops() {
         step(
-            Recording("s1", Mode.LOCKED), StopRequested("s1", Code.TAKE_LIMIT), Stopping("s1"),
+            Recording("s1", Mode.LOCKED), StopRequested("s1", Code.TAKE_LIMIT), Stopping("s1", stopSound = true),
             StartTail("s1"), Message(Code.TAKE_LIMIT),
         )
+    }
+
+    @Test
+    fun lockedSilenceStopOwesTheStopSound() {
+        step(
+            Recording("s1", Mode.LOCKED), StopRequested("s1", Code.LOCKED_SILENCE), Stopping("s1", stopSound = true),
+            StartTail("s1"), Message(Code.LOCKED_SILENCE),
+        )
+    }
+
+    // A call took the audio, or the system stopped the mic service: the take ends quietly.
+    @Test
+    fun callAndForegroundStopsOweNoStopSound() {
+        for (code in listOf(Code.CALL, Code.FOREGROUND_STOPPED)) {
+            step(Recording("s1", Mode.HOLD), StopRequested("s1", code), Stopping("s1"), StartTail("s1"), Message(code))
+        }
     }
 
     @Test
@@ -142,7 +170,10 @@ class SessionReducerTest {
     @Test
     fun serviceGoneStopsARecordingTakeAndHoldsBackItsText() {
         for (mode in Mode.entries) {
-            step(Recording("s1", mode), ServiceGone, Stopping("s1", autoInsert = false), StartTail("s1"))
+            step(
+                Recording("s1", mode), ServiceGone, Stopping("s1", autoInsert = false, stopSound = true),
+                StartTail("s1"),
+            )
         }
         step(Stopping("s1"), ServiceGone, Stopping("s1", autoInsert = false))
         step(Transcribing("s1", done = 1), ServiceGone, Transcribing("s1", autoInsert = false, done = 1))
@@ -156,6 +187,77 @@ class SessionReducerTest {
             Stopping("s1"), TailDone("s1", true, 80_000), Transcribing("s1", samples = 80_000),
             StopForeground("s1"), FinishTranscription("s1"),
         )
+    }
+
+    // The mic is closed when the tail ends, so the stop sound can't land in the take. It comes first, whatever the take
+    // turns into.
+    @Test
+    fun tailDonePlaysTheOwedStopSoundFirst() {
+        step(
+            Stopping("s1", stopSound = true), TailDone("s1", true, 80_000), Transcribing("s1", samples = 80_000),
+            Sound(SoundKind.STOP), StopForeground("s1"), FinishTranscription("s1"),
+        )
+        step(
+            Stopping("s1", stopSound = true), TailDone("s1", false, 8_000), Idle,
+            Sound(SoundKind.STOP), StopForeground("s1"), DeleteSession("s1"), Message(Code.NO_SPEECH),
+        )
+        step(
+            Stopping("s1", stopSound = true), TailDone("s1", false, 32_000), Idle,
+            Sound(SoundKind.STOP), StopForeground("s1"), AbortEngine("s1"), SaveOutcome("s1", Outcome.NO_SPEECH),
+            Message(Code.NO_SPEECH),
+        )
+    }
+
+    // A stop that owes no sound (a call, the system, a mic failure) ends its tail quietly.
+    @Test
+    fun tailDoneWithoutAnOwedStopSoundIsQuiet() {
+        step(
+            Stopping("s1"), TailDone("s1", true, 80_000), Transcribing("s1", samples = 80_000),
+            StopForeground("s1"), FinishTranscription("s1"),
+        )
+    }
+
+    // A release owes the stop sound, but a mic failure, a call or the system stopping the mic service before the tail
+    // ends takes it back: the take ends quietly, as when one of them comes while recording.
+    private fun tailInterruptedBy(event: Event) {
+        var machine = step(
+            Recording("s1", Mode.HOLD), Release(400), Stopping("s1", stopSound = true),
+            StartTail("s1"), Haptic(HapticKind.STOP),
+        )
+        machine = step(machine, event, Stopping("s1"))
+        step(
+            machine, TailDone("s1", true, 80_000), Transcribing("s1", samples = 80_000),
+            StopForeground("s1"), FinishTranscription("s1"),
+        )
+    }
+
+    @Test
+    fun aMicFailureDuringTheTailRevokesTheStopSound() {
+        tailInterruptedBy(CaptureFailed("s1", Code.DEVICE_LOST))
+    }
+
+    @Test
+    fun theSystemStoppingTheMicDuringTheTailRevokesTheStopSound() {
+        tailInterruptedBy(StopRequested("s1", Code.FOREGROUND_STOPPED))
+    }
+
+    @Test
+    fun aCallDuringTheTailRevokesTheStopSound() {
+        tailInterruptedBy(StopRequested("s1", Code.CALL))
+    }
+
+    // Our own stops (the limit, the silence check) coming late change nothing: the stop already owes its sound.
+    @Test
+    fun aLateStopOfOursKeepsTheStopSound() {
+        for (code in listOf(Code.TAKE_LIMIT, Code.LOCKED_SILENCE)) {
+            step(Stopping("s1", stopSound = true), StopRequested("s1", code), Stopping("s1", stopSound = true))
+        }
+    }
+
+    // The service going holds back the text, but the stop was the user's: its sound still comes.
+    @Test
+    fun serviceGoneDuringAnOwedTailKeepsTheStopSound() {
+        step(Stopping("s1", stopSound = true), ServiceGone, Stopping("s1", autoInsert = false, stopSound = true))
     }
 
     // The take decision is Silero's. TailDone's hasSpeech only says a chunk was loud enough to check; a take Silero
@@ -246,6 +348,15 @@ class SessionReducerTest {
     fun cancelWhileStoppingKeepsAudio() {
         step(
             Stopping("s1"), Cancel, Idle,
+            StopCapture("s1", true), StopForeground("s1"), AbortEngine("s1"), SaveOutcome("s1", Outcome.CANCELLED),
+        )
+    }
+
+    // A cancelled take is not a finished one: its owed stop sound goes with it.
+    @Test
+    fun cancelWhileStoppingDropsTheStopSound() {
+        step(
+            Stopping("s1", stopSound = true), Cancel, Idle,
             StopCapture("s1", true), StopForeground("s1"), AbortEngine("s1"), SaveOutcome("s1", Outcome.CANCELLED),
         )
     }

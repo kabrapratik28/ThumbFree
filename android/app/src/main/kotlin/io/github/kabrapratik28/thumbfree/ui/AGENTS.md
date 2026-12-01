@@ -2,7 +2,7 @@
 
 `MainActivity` hosts the welcome flow (`WelcomeScreen`, its try in `TryOnce`) and four tabs: Home (`HomeTab`), History,
 Dictionary and Settings (`HomeScreen`). `Pictures` draws the welcome's pictures, `ModelScreen` downloads and deletes
-speech models, `BubbleSettings` sets the bubble, `Theme` and `Icons` hold the look, `Motion` the motion.
+speech models, `BubbleSettings` and `SoundSettings` set the bubble and sounds, `Theme`, `Icons` and `Motion` the look.
 
 ## Invariants
 
@@ -39,9 +39,9 @@ speech models, `BubbleSettings` sets the bubble, `Theme` and `Icons` hold the lo
 
 - Host: `HistoryScreenTest`, `DictionaryTest`, `ModelChoiceTest`, `ModelQueueTest`, `ReadHistoryTest`, `SetupStateTest`,
   `FormatSizeTest`, `OpenAccessibilityTest`, `WelcomeOrderTest`, `TrialStateTest`, `SettingsPictureTest` (Robolectric).
-- Device: `HomeScreenTest`, `ModelScreenTest`, `TryOnceTest` (real takes). With `-e ui_shots 1`, `UiStateShots` shoots
-  every download state and the first run, `WelcomeShots` the real screens with the system bars; `-e owner_shots 1` adds
-  a review set: both themes, Home, 200% font and recordings.
+- Device: `HomeScreenTest`, `ModelScreenTest`, `TryOnceTest` (real takes), `SoundSettingsTest` (`SoundSection`). With
+  `-e ui_shots 1`, `UiStateShots` shoots every download state and the first run, `WelcomeShots` the real screens with
+  the system bars; `-e owner_shots 1` adds a review set: both themes, Home, 200% font and recordings.
 
 ## Pitfalls
 

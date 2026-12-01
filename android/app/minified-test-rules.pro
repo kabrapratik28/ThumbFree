@@ -21,8 +21,11 @@
 -keep class androidx.activity.compose.ComponentActivityKt { *** setContent(...); }
 -keep class androidx.collection.IntSet { *** contains(...); }
 -keep class androidx.collection.IntSetKt { *** intSetOf(...); }
+-keep class androidx.compose.foundation.layout.Arrangement { *** INSTANCE; *** getTop(...); }
 -keep class androidx.compose.foundation.layout.BoxKt { *** EmptyBoxMeasurePolicy(...); *** maybeCachedBoxMeasurePolicy(...); }
 -keep class androidx.compose.foundation.layout.BoxScopeInstance { *** INSTANCE; }
+-keep class androidx.compose.foundation.layout.ColumnKt { *** DefaultColumnMeasurePolicy(...); *** columnMeasurePolicy(...); }
+-keep class androidx.compose.foundation.layout.PaddingKt { *** padding-3ABfNKs(...); }
 -keep class androidx.compose.foundation.layout.SizeKt { *** requiredSize-6HolHcs(...); *** requiredSize-VpY3zN4(...); }
 -keep class androidx.compose.material3.ColorScheme { *** getBackground-0d7_KjU(...); }
 -keep class androidx.compose.material3.MaterialTheme { *** INSTANCE; *** getColorScheme(...); }
@@ -52,7 +55,8 @@
 -keep class androidx.compose.runtime.snapshots.Snapshot { *** Companion; *** hasPendingChanges(...); }
 -keep class androidx.compose.runtime.snapshots.Snapshot$Companion { *** getCurrent(...); *** sendApplyNotifications(...); }
 -keep class androidx.compose.ui.Alignment { *** Companion; }
--keep class androidx.compose.ui.Alignment$Companion { *** getTopStart(...); }
+-keep class androidx.compose.ui.Alignment$Companion { *** getStart(...); *** getTopStart(...); }
+-keep class androidx.compose.ui.Alignment$Horizontal
 -keep class androidx.compose.ui.ComposedModifierKt { *** materializeModifier(...); }
 -keep class androidx.compose.ui.Modifier { *** Companion; }
 -keep class androidx.compose.ui.geometry.Offset { *** Companion; *** constructor-impl(...); *** copy-dBAh8RU$default(...); *** copy-dBAh8RU(...); *** unbox-impl(...); }
@@ -192,6 +196,8 @@
 -keep class io.github.kabrapratik28.thumbfree.core.session.Grey { *** $stable; *** Companion; *** getBadge(...); <init>(...); }
 -keep class io.github.kabrapratik28.thumbfree.core.session.Grey$Companion { *** getMIC_OFF(...); *** getPREPARING(...); }
 -keep class io.github.kabrapratik28.thumbfree.core.session.PreviewPlace { *** getEntries(...); }
+-keep class io.github.kabrapratik28.thumbfree.core.session.SoundCues { *** $stable; *** getOn(...); *** getSet(...); *** getVolume(...); <init>(...); }
+-keep class io.github.kabrapratik28.thumbfree.core.session.SoundSet { *** TICK; }
 -keep class io.github.kabrapratik28.thumbfree.core.session.State$Recording { *** getId(...); }
 -keep class io.github.kabrapratik28.thumbfree.core.text.ChunkJoinKt { *** joinChunks(...); }
 -keep class io.github.kabrapratik28.thumbfree.data.Dictation { *** $stable; *** copy$default(...); *** getAudioFile(...); *** getChunksDone(...); *** getError(...); *** getInsertedText(...); *** getModelId(...); *** getRawText(...); *** getSessionId(...); *** getStatus(...); *** getText(...); <init>(...); }

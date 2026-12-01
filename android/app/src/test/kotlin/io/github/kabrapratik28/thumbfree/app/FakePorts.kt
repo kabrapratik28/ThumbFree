@@ -4,6 +4,7 @@ import io.github.kabrapratik28.thumbfree.core.session.BubbleUi
 import io.github.kabrapratik28.thumbfree.core.session.Code
 import io.github.kabrapratik28.thumbfree.core.session.HapticKind
 import io.github.kabrapratik28.thumbfree.core.session.Outcome
+import io.github.kabrapratik28.thumbfree.core.session.SoundKind
 
 /** Records every port call as a string, for example "createRow(s1)". Session ids are s1, s2, and so on. */
 class FakePorts : DictationPorts {
@@ -43,6 +44,7 @@ class FakePorts : DictationPorts {
     override fun insert(id: String, text: String, autoInsert: Boolean) = call("insert($id,$text,$autoInsert)", Unit)
     override fun saveOutcome(id: String, outcome: Outcome, code: Code?) = call("saveOutcome($id,$outcome,$code)", Unit)
     override fun haptic(kind: HapticKind) = call("haptic($kind)", Unit)
+    override fun sound(kind: SoundKind) = call("sound($kind)", Unit)
     override fun render(ui: BubbleUi) = call("render($ui)", Unit)
     override fun schedule(id: String, kind: TimerKind, delayMs: Long) = call("schedule($id,$kind,$delayMs)", Unit)
     override fun cancelTimers(id: String) = call("cancelTimers($id)", Unit)

@@ -6,6 +6,8 @@ import io.github.kabrapratik28.thumbfree.core.models.ModelFile
 import io.github.kabrapratik28.thumbfree.core.session.BubblePlacement
 import io.github.kabrapratik28.thumbfree.core.session.BubbleStyle
 import io.github.kabrapratik28.thumbfree.core.session.PreviewPlace
+import io.github.kabrapratik28.thumbfree.core.session.SoundCues
+import io.github.kabrapratik28.thumbfree.core.session.SoundSet
 import io.github.kabrapratik28.thumbfree.core.text.CustomWords
 
 /** SharedPreferences "settings", one key per setting. */
@@ -110,6 +112,30 @@ class Settings(private val prefs: SharedPreferences) {
     var bubbleSnap: Boolean
         get() = prefs.getBoolean("bubble_snap", false)
         set(value) = prefs.edit().putBoolean("bubble_snap", value).apply()
+
+    /**
+     * Keys "sounds_on" (off until the owner turns it on), "sounds_volume" (percent, 50 until picked) and "sounds_set"
+     * (a SoundSet name, Drop until picked). A volume outside 10 to 100 reads as the nearest bound, so a stored 0 never
+     * leaves the sounds on but silent; a set this build doesn't know (Marimba or Pop from an earlier build, or one a
+     * later build adds) reads as Drop; a value of another type, under any of the three keys, reads as that key's
+     * default.
+     */
+    var soundCues: SoundCues
+        get() {
+            // Read untyped: a typed getter throws on a value of another type, and the Settings screen reads this too.
+            val stored = prefs.all
+            return SoundCues(
+                stored["sounds_on"] as? Boolean ?: false,
+                (stored["sounds_volume"] as? Int ?: SoundCues.DEFAULT_VOLUME)
+                    .coerceIn(SoundCues.MIN_VOLUME..SoundCues.MAX_VOLUME),
+                SoundSet.entries.firstOrNull { it.name == stored["sounds_set"] } ?: SoundSet.DROP,
+            )
+        }
+        set(value) = prefs.edit()
+            .putBoolean("sounds_on", value.on)
+            .putInt("sounds_volume", value.volume)
+            .putString("sounds_set", value.set.name)
+            .apply()
 
     /**
      * Key "experimental_live_preview" (the live preview, experimental): while a take records, the words being
