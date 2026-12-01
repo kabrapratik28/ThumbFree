@@ -97,7 +97,7 @@ class DictationControllerTest {
     fun firstBufferSchedulesLimits() {
         press()
         assertThat(callsOf { controller.onEvent(FirstBuffer("s1")) }).containsExactly(
-            "haptic(TICK)", "schedule(s1,TAKE_WARNING,840000)", "schedule(s1,TAKE_LIMIT,900000)",
+            "haptic(TICK)", "sound(START)", "schedule(s1,TAKE_WARNING,840000)", "schedule(s1,TAKE_LIMIT,900000)",
             render(BubbleUi.Recording(level = 0f, locked = false, elapsedMs = 0)),
         ).inOrder()
         controller.onChip(CANCEL)
@@ -105,8 +105,9 @@ class DictationControllerTest {
         val tapped = press()
         controller.onTouch(TouchOutput.Release(120))
         assertThat(callsOf { controller.onEvent(FirstBuffer(tapped)) }).containsExactly(
-            "haptic(TICK)", "schedule($tapped,TAKE_WARNING,840000)", "schedule($tapped,TAKE_LIMIT,900000)",
-            "schedule($tapped,SILENCE_CHECK,10000)", render(BubbleUi.Recording(level = 0f, locked = true, elapsedMs = 0)),
+            "haptic(TICK)", "sound(START)", "schedule($tapped,TAKE_WARNING,840000)",
+            "schedule($tapped,TAKE_LIMIT,900000)", "schedule($tapped,SILENCE_CHECK,10000)",
+            render(BubbleUi.Recording(level = 0f, locked = true, elapsedMs = 0)),
         ).inOrder()
         controller.onChip(CANCEL)
 
@@ -126,9 +127,24 @@ class DictationControllerTest {
         }
         assertThat(calls).containsExactly(
             "startTail(s1)", "haptic(STOP)", render(Processing(false, 0, null)),
-            "stopForeground(s1)", "abandonAudioFocus", "cancelTimers(s1)", "finishTranscription(s1)",
+            "sound(STOP)", "stopForeground(s1)", "abandonAudioFocus", "cancelTimers(s1)", "finishTranscription(s1)",
             render(Processing(false, 0, null)),
         ).inOrder()
+    }
+
+    // The tap ticks at once, but its sound waits for the tail: until then the mic is open, so a sound at the tap would
+    // be recorded in the take.
+    @Test
+    fun stopSoundWaitsForTheTail() {
+        holdTake()
+
+        val atRelease = callsOf { controller.onTouch(TouchOutput.Release(400)) }
+        assertThat(atRelease).contains("haptic(STOP)")
+        assertThat(ports.calls).doesNotContain("sound(STOP)")
+
+        val atTail = callsOf { controller.onEvent(TailDone("s1", true, 80_000)) }
+        assertThat(atTail).containsAtLeast("sound(STOP)", "stopForeground(s1)").inOrder()
+        assertThat(ports.calls.count { it == "sound(STOP)" }).isEqualTo(1)
     }
 
     // Silero heard no speech in any chunk of a take under 1 s: it ends as a silent tap does, row and WAV deleted.
@@ -539,7 +555,7 @@ class DictationControllerTest {
         holdTake()
         controller.onTouch(TouchOutput.Release(400))
         assertThat(callsOf { controller.onEvent(TailDone("s1", false, 8_000)) }).containsExactly(
-            "stopForeground(s1)", "abandonAudioFocus", "cancelTimers(s1)", "deleteSession(s1)",
+            "sound(STOP)", "stopForeground(s1)", "abandonAudioFocus", "cancelTimers(s1)", "deleteSession(s1)",
             render(Chip(NO_SPEECH, listOf(DISMISS))),
         ).inOrder()
         assertThat(controller.state).isEqualTo(State.Idle)

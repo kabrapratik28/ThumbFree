@@ -450,6 +450,19 @@ class RecorderTest {
         assertThat(result.samples).isAtLeast(16_000L)
     }
 
+    // Another app's capture can leave this one zeros from its first read. The take fails before it says the mic is
+    // ready, so no tick and no start sound come just before MIC_SILENCED ends it; the WAV still keeps what it read.
+    @Test
+    fun aMicSilencedFromItsFirstReadFailsBeforeTheFirstBuffer() {
+        val take = Take(listOf(ShortArray(16_000)), silencedAfter = 0)
+
+        val result = take.run()
+
+        assertThat(take.log).doesNotContain(FIRST_BUFFER)
+        assertThat(take.errors).containsExactly(Code.MIC_SILENCED)
+        assertThat(result.samples).isEqualTo(take.source.delivered)
+    }
+
     @Test
     fun levelsThrottled() {
         val take = Take(listOf(bursts(3_000))) { recorder.cancel() }
@@ -517,6 +530,7 @@ class RecorderTest {
         val file: File = tmp.newFile()
         val log = CopyOnWriteArrayList<Any>()
         var deliveredAtFirstBuffer = -1L
+        private var releasesAtStop = -1
         lateinit var sink: TestSink
             private set
         private val stopped = CountDownLatch(1)
@@ -546,6 +560,8 @@ class RecorderTest {
         fun run(): RecordingResult {
             recorder.start()
             assertThat(stopped.await(20, TimeUnit.SECONDS)).isTrue()
+            // The mic is let go before the take's end is reported, so the stop sound (at TailDone) can't be recorded.
+            assertThat(releasesAtStop).isEqualTo(1)
             return log.last() as RecordingResult
         }
 
@@ -574,6 +590,7 @@ class RecorderTest {
         }
 
         override fun onStopped(result: RecordingResult) {
+            releasesAtStop = source.releases
             log += result
             stopped.countDown()
         }

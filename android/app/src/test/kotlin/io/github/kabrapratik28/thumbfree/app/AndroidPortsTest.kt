@@ -6,6 +6,7 @@ import android.graphics.Rect
 import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.media.AudioManager
 import android.os.Looper
 import android.text.InputType
 import android.view.HapticFeedbackConstants
@@ -25,10 +26,14 @@ import io.github.kabrapratik28.thumbfree.a11y.DictationAccessibilityService
 import io.github.kabrapratik28.thumbfree.a11y.FocusTracker
 import io.github.kabrapratik28.thumbfree.a11y.EditorPort
 import io.github.kabrapratik28.thumbfree.a11y.Pin
+import io.github.kabrapratik28.thumbfree.R
+import io.github.kabrapratik28.thumbfree.audio.AudioSource
 import io.github.kabrapratik28.thumbfree.audio.CaptureException
 import io.github.kabrapratik28.thumbfree.audio.FakeAudioSource
 import io.github.kabrapratik28.thumbfree.audio.ForegroundHooks
 import io.github.kabrapratik28.thumbfree.audio.RecordingService
+import io.github.kabrapratik28.thumbfree.audio.SoundPlayer
+import io.github.kabrapratik28.thumbfree.audio.StreamsPool
 import io.github.kabrapratik28.thumbfree.audio.bursts
 import io.github.kabrapratik28.thumbfree.core.audio.Chunk
 import io.github.kabrapratik28.thumbfree.core.audio.WavWriter
@@ -46,6 +51,8 @@ import io.github.kabrapratik28.thumbfree.core.session.Grey
 import io.github.kabrapratik28.thumbfree.core.session.HapticKind
 import io.github.kabrapratik28.thumbfree.core.session.Outcome
 import io.github.kabrapratik28.thumbfree.core.session.Session
+import io.github.kabrapratik28.thumbfree.core.session.SoundCues
+import io.github.kabrapratik28.thumbfree.core.session.SoundKind
 import io.github.kabrapratik28.thumbfree.core.session.State
 import io.github.kabrapratik28.thumbfree.core.session.TouchOutput
 import io.github.kabrapratik28.thumbfree.data.HistoryDb
@@ -77,6 +84,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowLog
@@ -147,6 +155,8 @@ class AndroidPortsTest {
         AppGraph.history = HistoryDb(app, null)
         AppGraph.settings = Settings(app.getSharedPreferences("settings", Context.MODE_PRIVATE))
         AppGraph.settings.retention = Retention(maxDays = null, maxTakes = 200) // rows here start at 0: no day limit
+        // A take driven through the real ports asks this player for its sounds; the switch is off, so nothing plays.
+        AppGraph.sounds = SoundPlayer(app) { AppGraph.settings.soundCues }
         AppGraph.leases = ModelLeases() // each test's takes hold their own leases
         ports.downloadStates = { MutableStateFlow(Catalog.all.associateWith { DownloadState.Ready }) } // every model usable: a tap starts a take
         // The bubble's fades run on the frame clock, which a paused looper's idle() never moves on, so they would never
@@ -621,6 +631,33 @@ class AndroidPortsTest {
         assertThat(tail().single()).matches("take_tail ms=\\d+ end=hangover")
     }
 
+    // A take the microphone fails logs its code, and only its code. For a mic silenced from its first read (another
+    // app's capture) that line is the only trace: the take never had a first buffer, so no take_capture line.
+    @Test
+    fun aCaptureFailureLogsItsCode() {
+        shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+        queueOver(FakeEngine())
+        val controller = DictationController(ports, { 0L })
+        AppGraph.controller = controller
+        AppGraph.audioSourceFactory = { FakeAudioSource(listOf(ShortArray(320)), silencedAfter = 0) }
+        try {
+            controller.onTouch(TouchOutput.Press)
+            controller.onForegroundStarted()
+            // Idle with nothing held: the take was discarded and the recorder's last callback ran in this test.
+            waitUntil {
+                shadowOf(Looper.getMainLooper()).idle()
+                controller.state == State.Idle && ports.heldTakes().isEmpty()
+            }
+
+            val lines = ShadowLog.getLogsForTag("ThumbFree").map { it.msg }.filter { it.startsWith("take_capture") }
+            assertThat(lines).containsExactly("take_capture_failed code=MIC_SILENCED")
+        } finally {
+            RecordingService.pendingStarts = 0
+            RecordingService.stopWhenStarted = false
+            ForegroundHooks.takeActive = false
+        }
+    }
+
     // A submit after queue.cancel starts a fresh queue session, so a chunk that comes after StopCapture is dropped.
     @Test
     fun chunkAfterStopCaptureIsDropped() {
@@ -751,8 +788,10 @@ class AndroidPortsTest {
     // An Undo that gives up waiting for the recorder plans what is on disk, and says so in the log.
     @Test
     fun undoWaitTimeoutIsLogged() {
-        queueOver(FakeEngine(Reply("hi")))
+        val engine = FakeEngine(Reply("hi"))
+        queueOver(engine)
         AppGraph.controller = DictationController(FakePorts(), { 0L })
+        AppGraph.history.create("s1", 0, "recordings/s1.wav", "m", null) // the recorder's end writes its length here
         val hung = AtomicBoolean(true)
         val source = FakeAudioSource(listOf(bursts(1_000)), mayDeliver = { it < 16_000 || !hung.get() })
         AppGraph.audioSourceFactory = { source }
@@ -764,6 +803,14 @@ class AndroidPortsTest {
 
         waitUntil { ShadowLog.getLogsForTag("ThumbFree").any { it.msg == "take_undo_wait_timeout" } }
         hung.set(false)
+        // The plan's queue work and the recorder's end are posted to main from other threads. Both run here: left
+        // there, they would run in the next test, where this queue is gone.
+        waitUntil {
+            shadowOf(Looper.getMainLooper()).idle()
+            scheduler.advanceUntilIdle()
+            runBlocking { ports.db.barrier() }
+            engine.calls.any { it.startsWith("transcribe") } && AppGraph.history.get("s1")!!.durationMs > 0
+        }
     }
 
     // An accessibility service's process can live for weeks: a take's texts go once its queue session ends and its
@@ -1213,7 +1260,7 @@ class AndroidPortsTest {
 
         shadowOf(Looper.getMainLooper()).idle() // what the window posted, and nothing else
 
-        assertThat(controller.state).isEqualTo(State.Stopping("s1", autoInsert = false))
+        assertThat(controller.state).isEqualTo(State.Stopping("s1", autoInsert = false, stopSound = true))
     }
 
     // A press 10 ms after a release is debounced and starts nothing. A dropped window found during it ends that touch
@@ -1327,8 +1374,65 @@ class AndroidPortsTest {
         ports.onServiceGone()
         shadowOf(Looper.getMainLooper()).idle()
 
-        assertThat(controller.state).isEqualTo(State.Stopping("s1", autoInsert = false))
+        assertThat(controller.state).isEqualTo(State.Stopping("s1", autoInsert = false, stopSound = true))
         assertThat(fake.calls).contains("startTail(s1)")
+    }
+
+    // A take holds audio focus through its stop tail and lets it go at TailDone, so a call can take it during the tail.
+    // That loss must reach the take: it still ends with its tail, but without the stop sound its stop owed.
+    @Test
+    fun aFocusLossDuringTheTailTakesBackTheStopSound() {
+        val fake = FakePorts()
+        val controller = DictationController(fake, { 0L })
+        AppGraph.controller = controller
+        controller.onTouch(TouchOutput.Press)
+        controller.onForegroundStarted()
+        controller.onEvent(Event.FirstBuffer("s1"))
+        controller.onTouch(TouchOutput.Release(400)) // a hold's release: the tail runs, and the stop sound is owed
+        ports.requestAudioFocus() // what the controller asked of the ports when the mic opened
+        val audioManager = app.getSystemService(AudioManager::class.java)
+
+        shadowOf(audioManager).lastAudioFocusRequest.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS)
+        shadowOf(Looper.getMainLooper()).idle()
+        controller.onEvent(Event.TailDone("s1", hasSpeech = true, samples = 16_000))
+
+        assertThat(fake.calls.filter { it.startsWith("sound") }).containsExactly("sound(START)")
+        assertThat(controller.state).isInstanceOf(State.Transcribing::class.java)
+    }
+
+    // A take's microphone opens only once the sounds are hushed, so the last take's stop sound, still playing, or a
+    // preview's stop still to come can't reach the new take's audio.
+    @Test
+    @Config(shadows = [StreamsPool::class])
+    fun captureStartHushesTheSoundsBeforeTheMicOpens() {
+        queueOver(FakeEngine()) // the take's chunk goes to it
+        val controller = DictationController(FakePorts(), { 0L })
+        AppGraph.controller = controller
+        controller.onTouch(TouchOutput.Press)
+        controller.onForegroundStarted() // s1's mic is due: the real port below opens it
+        AppGraph.settings.soundCues = SoundCues(on = true)
+        AppGraph.sounds.play(SoundKind.STOP) // the last take's stop sound
+        shadowOf(AppGraph.sounds.pool).notifyResourceLoaded(R.raw.sound_drop_stop, true) // plays as stream 1
+        val streams = (shadowOf(AppGraph.sounds.pool) as StreamsPool).streams
+        var atMicOpen: List<String>? = null
+        // The mic hears a block, then fails: s1 records, stops and ends, so its last callback runs in this test.
+        val mic = FakeAudioSource(listOf(ShortArray(320), CaptureException(Code.MIC_UNAVAILABLE)))
+        AppGraph.audioSourceFactory = {
+            object : AudioSource by mic {
+                override fun start() {
+                    atMicOpen = streams.toList()
+                    mic.start()
+                }
+            }
+        }
+
+        ports.startCapture("s1")
+        waitUntil {
+            shadowOf(Looper.getMainLooper()).idle()
+            controller.state == State.Idle
+        }
+
+        assertThat(atMicOpen).containsExactly("play 1", "stop 1").inOrder()
     }
 
     // The queue answers a silent chunk at once, without the engine. On a device that answer can reach the main thread

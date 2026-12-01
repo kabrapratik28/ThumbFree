@@ -67,6 +67,7 @@ import io.github.kabrapratik28.thumbfree.core.models.Catalog
 import io.github.kabrapratik28.thumbfree.core.models.ModelFile
 import io.github.kabrapratik28.thumbfree.core.models.repo
 import io.github.kabrapratik28.thumbfree.core.session.BubbleStyle
+import io.github.kabrapratik28.thumbfree.core.session.SoundCues
 import io.github.kabrapratik28.thumbfree.models.DownloadState
 import io.github.kabrapratik28.thumbfree.data.Retention
 import java.text.NumberFormat
@@ -82,18 +83,20 @@ const val PRIVACY_POLICY = "$WEBSITE/android-privacy.html"
 private const val V3_SOURCE = "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3/tree/6d590f77001d318fb17a0b5bf7ee329a91b52598"
 private const val CC_BY_4 = "https://creativecommons.org/licenses/by/4.0/"
 
-// Settings > About > Open-source licenses and credits, in order: the code the APK ships, then the models, then the data.
-// THIRD_PARTY_NOTICES.md holds the full texts; LicensesTest keeps the two in step.
+// Settings > About > Open-source licenses and credits, in order: the code the APK ships, then the models, then the
+// data. THIRD_PARTY_NOTICES.md holds the full texts; LicensesTest keeps the two in step. The start and stop sounds are
+// ThumbFree's own, so they need no line.
 internal val LICENSES = listOf(
-    R.string.ui_license_engine, R.string.ui_license_vad, R.string.ui_license_cleanup, R.string.ui_license_libcxx,
-    R.string.ui_license_icons, R.string.ui_license_parakeet, R.string.ui_license_parakeet_v3, R.string.ui_license_canary,
-    R.string.ui_license_wordfreq,
+    R.string.ui_license_engine, R.string.ui_license_vad, R.string.ui_license_cleanup,
+    R.string.ui_license_libcxx, R.string.ui_license_icons, R.string.ui_license_parakeet,
+    R.string.ui_license_parakeet_v3, R.string.ui_license_canary, R.string.ui_license_wordfreq,
 )
 
 /**
  * Settings in sections, each with a line on what it is for: Setup (Home's setup rows while one is missing, else one
- * line; the welcome screens again), Bubble (size, transparency, position), Speech model, Dictionary (a row to its tab), History (retention and the
- * storage it uses) and About. [showRetention] scrolls to History once, then calls [onRetentionShown].
+ * line; the welcome screens again), Bubble (size, transparency, position), Sounds (the start and stop sounds), Speech
+ * model, Dictionary (a row to its tab), History (retention and the storage it uses) and About. [showRetention] scrolls
+ * to History once, then calls [onRetentionShown].
  */
 @Composable
 fun SettingsScreen(
@@ -101,6 +104,7 @@ fun SettingsScreen(
     onChoose: (ModelFile) -> Unit, onManageModels: () -> Unit, downloads: Map<ModelFile, DownloadState> = emptyMap(),
     bubbleStyle: BubbleStyle, onBubbleStyle: (BubbleStyle) -> Unit,
     bubblePlaced: Boolean = false, bubbleSnap: Boolean = false, onBubbleSnap: (Boolean) -> Unit = {}, onResetBubblePosition: () -> Unit = {},
+    soundCues: SoundCues = SoundCues(), onSoundCues: (SoundCues) -> Unit = {}, onPlaySounds: () -> Unit = {},
     wordCount: Int, onDictionary: () -> Unit,
     retention: Retention, storageBytes: Long, onRetention: (Retention) -> Unit,
     showRetention: Boolean, onRetentionShown: () -> Unit,
@@ -131,6 +135,9 @@ fun SettingsScreen(
 
         SectionLabel(R.string.ui_settings_bubble, note = stringResource(R.string.ui_bubble_note))
         SettingsCard { BubbleSection(bubbleStyle, onBubbleStyle, bubblePlaced, bubbleSnap, onBubbleSnap, onResetBubblePosition) }
+
+        SectionLabel(R.string.ui_settings_sounds, note = stringResource(R.string.ui_sounds_note))
+        SettingsCard { SoundSection(soundCues, onSoundCues, onPlaySounds) }
 
         SectionLabel(R.string.ui_settings_model, note = stringResource(R.string.ui_settings_model_body))
         SettingsCard {

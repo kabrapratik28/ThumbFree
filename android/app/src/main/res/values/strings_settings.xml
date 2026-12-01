@@ -31,6 +31,19 @@
     <string name="ui_bubble_snap_note">After a drag, it moves to the nearer side.</string>
     <string name="ui_bubble_position_reset">Reset position</string>
 
+    <string name="ui_settings_sounds">Sounds</string>
+    <string name="ui_sounds_note">Hear when the bubble starts and stops listening, without looking at it.</string>
+    <string name="ui_sounds_switch">Start and stop sounds</string>
+    <string name="ui_sounds_switch_note">One sound when it\'s ready for you to speak, another when it stops.</string>
+    <string name="ui_sounds_volume">Volume</string>
+    <string name="ui_sounds_volume_value">%1$d%%</string>
+    <string name="ui_sounds_volume_spoken">%1$d percent</string>
+    <string name="ui_sounds_volume_note">%1$d%% is recommended. They play at your media volume. Silent and vibrate modes keep them quiet.</string>
+    <string name="ui_sounds_set">Sound</string>
+    <string name="ui_sounds_drop">Drop</string>
+    <string name="ui_sounds_tick">Tick</string>
+    <string name="ui_sounds_play">Play the sounds</string>
+
     <string name="ui_settings_model">Speech model</string>
     <string name="ui_settings_model_body">Turns your voice into text on this phone. A new choice applies from your next take.</string>
     <string name="ui_model_english_detail">Most accurate for English</string>

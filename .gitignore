@@ -36,6 +36,8 @@ ios/Models/
 !android/app/src/androidTest/assets/**/*.wav
 !testdata/public-bench/*.wav
 !ios/testdata/public/*.wav
+# The start and stop sounds the Android app ships (made by tools/make-sounds.py)
+!android/app/src/main/res/raw/sound_*.wav
 .DS_Store
 __pycache__/
 # Private test audio and transcripts: never commit

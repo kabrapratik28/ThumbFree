@@ -224,6 +224,7 @@ is copied or linked.
 | Truth, AndroidX Test, UI Automator, Espresso, kotlinx-coroutines-test (tests only) | Gradle dependencies | Apache 2.0 |
 | [XcodeGen](https://github.com/yonaskolb/XcodeGen), which writes the iOS app's Xcode project from `ios/project.yml` (not in the app) | Installed with Homebrew | MIT |
 | [pyarrow](https://arrow.apache.org/docs/python/), which reads the LibriSpeech dataset (not in the app) | `ios/tools/fetch-public-audio.py` only | Apache 2.0 |
+| [NumPy](https://numpy.org/), which the sound maker and some engine checks compute with (not in the apps) | `tools/make-sounds.py`, `tools/v3-check.py`, `android/tools/vad-parity.py` and `android/tools/live-spike.py` only | BSD 3-Clause |
 
 ## MIT License
 

@@ -9,7 +9,7 @@ and the thin packages `app/`, `data/` and `models/`.
 |---|---|
 | `a11y/` | Accessibility service, focus tracking, the bubble and preview windows, text insertion |
 | `app/` | Wiring: `AppGraph` builds the main process's objects once, `DictationController` runs the session |
-| `audio/` | Microphone capture, the recording foreground service, audio focus |
+| `audio/` | Microphone capture, the recording foreground service, audio focus, the start and stop sounds |
 | `core/` | Plain Kotlin logic: session state machine, speech gate, chunking, models catalog, text cleanup |
 | `data/` | History (`history.db` and one WAV per take in `filesDir/recordings/`), settings, crash recovery |
 | `engine/` | The `:engine` process, its Binder client and the transcription queue |
@@ -52,5 +52,8 @@ and the thin packages `app/`, `data/` and `models/`.
 
 - Host tests use a plain `Application` (`robolectric.properties`), so the real graph is never built by accident;
   `AppGraphTest` builds it on purpose.
+- A host test that wires `AppGraph` by hand and drives real ports must also set `AppGraph.sounds` (`AndroidPortsTest`
+  does): the ports play each take's sounds through it and hush them in `startCapture`, and a `lateinit` that was never
+  set throws.
 - Log an exception's class, not its message: a message can carry the text of a take.
 - `DownloadWorker` may be refused a foreground start from the background; that is a retry later, not a failure.

@@ -2,11 +2,14 @@ package io.github.kabrapratik28.thumbfree.app
 
 import android.app.Application
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import io.github.kabrapratik28.thumbfree.a11y.DictationAccessibilityService
 import io.github.kabrapratik28.thumbfree.audio.AudioRecordSource
 import io.github.kabrapratik28.thumbfree.audio.AudioSource
 import io.github.kabrapratik28.thumbfree.audio.ForegroundHooks
+import io.github.kabrapratik28.thumbfree.audio.SoundPlayer
 import io.github.kabrapratik28.thumbfree.core.models.ModelLeases
 import io.github.kabrapratik28.thumbfree.core.models.ModelStore
 import io.github.kabrapratik28.thumbfree.core.models.ThreadPolicy
@@ -39,6 +42,9 @@ object AppGraph {
     /** The process's one RemoteEngine (one per process): the queue's transcribes and the live preview's stream. */
     lateinit var engine: Engine
 
+    /** The start and stop sounds: the ports play each Sound effect through it, from the saved settings. */
+    lateinit var sounds: SoundPlayer
+
     /** Takes hold the model they use, and a delete must have it free. */
     var leases = ModelLeases()
 
@@ -67,8 +73,13 @@ object AppGraph {
         modelStore = ModelStore(File(app.filesDir, "models"))
         // Finishes a model cancel or delete that the last process accepted but died before finishing.
         ModelDownloads.reconcile(app)
-        // Loads the file in the background from here, so a take's first read on main finds it in memory.
+        // Starts loading the file in the background. Nothing in init reads it on main, which would wait for the disk.
         settings = Settings(app.getSharedPreferences("settings", Context.MODE_PRIVATE))
+        // The Application, not an activity: the player keeps its context for the life of the process.
+        sounds = SoundPlayer(app) { settings.soundCues }
+        // With the sounds on, their two files load once init is done, so the first take's sounds don't wait for a
+        // decode. Posted, so its read of the settings comes after their load has had a head start.
+        Handler(Looper.getMainLooper()).post { sounds.prepare(settings.soundCues) }
         engine = RemoteEngine(app)
         ports = AndroidPorts(app)
         controller = DictationController(ports, SystemClock::elapsedRealtime, customWords = { settings.customWords })

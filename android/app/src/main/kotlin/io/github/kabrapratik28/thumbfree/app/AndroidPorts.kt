@@ -49,6 +49,7 @@ import io.github.kabrapratik28.thumbfree.core.session.Outcome
 import io.github.kabrapratik28.thumbfree.core.session.Preview
 import io.github.kabrapratik28.thumbfree.core.session.PreviewUi
 import io.github.kabrapratik28.thumbfree.core.session.Session
+import io.github.kabrapratik28.thumbfree.core.session.SoundKind
 import io.github.kabrapratik28.thumbfree.core.session.State
 import io.github.kabrapratik28.thumbfree.core.session.TouchOutput
 import io.github.kabrapratik28.thumbfree.core.text.joinChunks
@@ -126,8 +127,15 @@ class AndroidPorts(private val app: Application, private val editorPort: EditorP
         }
     }, Dispatchers.IO.limitedParallelism(1))
     private val focus = FocusTracker()
+    // A take holds focus until TailDone, so a loss in the stop tail counts too: there it takes back the stop sound.
     private val audioFocus = AudioFocus(app.getSystemService(AudioManager::class.java)) {
-        post { (controller.state as? State.Recording)?.let { controller.onEvent(Event.StopRequested(it.id, Code.CALL)) } }
+        post {
+            when (val state = controller.state) {
+                is State.Recording -> state.id
+                is State.Stopping -> state.id
+                else -> null
+            }?.let { controller.onEvent(Event.StopRequested(it, Code.CALL)) }
+        }
     }
     private val controller: DictationController get() = AppGraph.controller
     private val history get() = AppGraph.history
@@ -440,6 +448,8 @@ class AndroidPorts(private val app: Application, private val editorPort: EditorP
             override fun onSilentMic() = post { controller.onWarning(id, Code.MIC_SILENT) }
 
             override fun onError(code: Code) = post {
+                // A mic silenced from its first read never reports a first buffer, so this is that take's only line.
+                Log.w(TAG, "take_capture_failed code=$code")
                 onPreview(Preview.Event.Stop(id)) // the take stops here too: its stream ends before its last chunk runs
                 controller.onEvent(Event.CaptureFailed(id, code))
             }
@@ -471,6 +481,8 @@ class AndroidPorts(private val app: Application, private val editorPort: EditorP
             feed().start(id, model.fileName, ring)
             onPreview(Preview.Event.Start(id))
         }
+        // Before the mic opens: the last take's stop sound or a preview still playing would be recorded.
+        AppGraph.sounds.hush()
         recorder.start()
     }
 
@@ -621,6 +633,9 @@ class AndroidPorts(private val app: Application, private val editorPort: EditorP
         val trial = trial
         if (trialShown && trial != null) trial.haptic(kind) else bubble?.haptic(hapticConstant(kind))
     }
+
+    // Unlike haptic, this does not go to the welcome's try: its take sounds as the bubble's does.
+    override fun sound(kind: SoundKind) = AppGraph.sounds.play(kind)
 
     override fun render(ui: BubbleUi) {
         val trial = trial

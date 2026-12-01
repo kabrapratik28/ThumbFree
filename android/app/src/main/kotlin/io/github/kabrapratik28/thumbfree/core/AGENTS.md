@@ -8,13 +8,17 @@ code in the other packages calls into it.
 | `audio/` | `SpeechGate` (30 ms frames against a noise floor), `ChunkPlanner`, `Padding`, WAV reading and writing, `Levels`, `PreviewGate` |
 | `insert/` | `InsertionJudge`: did the text land (VERIFIED, MISS or UNREADABLE) |
 | `models/` | `Catalog`, `Downloader`, `ModelStore`, `ModelLeases`, `ThreadPolicy`, `AsrPolicy` |
-| `session/` | `Session.reduce`, the dictation state machine, plus `Gesture`, bubble placement and style, `Preview` |
+| `session/` | `Session.reduce`, the dictation state machine, plus `Gesture`, bubble placement and style, `Preview`, `SoundCues` |
 | `text/` | Cleanup: custom words, filler removal, `normalize`, and the Unicode helpers they share |
 
 ## Invariants
 
 - `Session.reduce` and `Preview.reduce` are pure: events in, a new state and effects out. `DictationController` carries
   out the effects in order and feeds results back as events. The reducers read no clock: time comes with the events.
+- `Session.reduce` says when a sound is due (`Effect.Sound`) and never plays one. The start sound comes with
+  `FirstBuffer`. The stop sound comes with `TailDone`, when the mic has closed, so it can't land in the take, and only
+  after a stop of ours (`Stopping.stopSound`). A cancel, a call, the system stopping the mic service and a mic failure
+  end a take with no stop sound: during the tail they take back one that was owed.
 - `SpeechGate` never drops, trims or changes audio. A frame is speech at 12 dB over the floor (8 dB in the first 3 s,
   judged once that floor is known) and above -55 dBFS.
 - `ChunkPlanner` chunks tile the take with no gap and no overlap, cut on frame edges, and are at most 30 s: from 10 s
@@ -37,8 +41,8 @@ code in the other packages calls into it.
 ## Testing
 
 Host tests mirror these packages under `android/app/src/test/.../core/`. `SessionPropertyTest` and `SessionReducerTest`
-cover the state machine, `CustomWordsTest` holds the trap table and a speed budget, `GateReplayTest` replays WAV lists
-for `android/tools/vad-parity.py` (it skips without them).
+cover the state machine (check 11 of the property test pins the sounds), `CustomWordsTest` holds the trap table and a
+speed budget, `GateReplayTest` replays WAV lists for `android/tools/vad-parity.py` (it skips without them).
 
 ## Pitfalls
 
@@ -47,3 +51,4 @@ for `android/tools/vad-parity.py` (it skips without them).
 - `Char.isWhitespace` is not Unicode White_Space; use `isRustWhitespace` and `splitWhitespace`.
 - `CustomWordsTest.fast` times the matcher with generous budgets; a very busy machine can still slow one run down.
 - `AsrPolicy`'s environment switches are for phone A/B runs and are read only in debug builds.
+- Settings stores a `SoundSet` by its name: renaming a value puts every user's pick back to Drop.

@@ -10,7 +10,11 @@ sealed interface State {
     data object Idle : State
     data class Arming(val id: String, val lockOnReady: Boolean = false) : State
     data class Recording(val id: String, val mode: Mode) : State
-    data class Stopping(val id: String, val autoInsert: Boolean = true) : State
+    /**
+     * [stopSound]: the stop sound plays when the tail ends, after the mic closed. A call, the system stopping the mic
+     * service or a mic failure owes none, and takes back one owed when it comes during the tail.
+     */
+    data class Stopping(val id: String, val autoInsert: Boolean = true, val stopSound: Boolean = false) : State
     /** [samples]: the take's length, for the end of a take Silero heard no speech in. */
     data class Transcribing(val id: String, val autoInsert: Boolean = true, val loadingModel: Boolean = false,
                             val done: Int = 0, val total: Int? = null, val samples: Long = 0) : State
@@ -57,6 +61,8 @@ sealed interface Effect {
     data class SaveOutcome(val id: String, val outcome: Outcome, val code: Code? = null) : Effect
     data class DeleteSession(val id: String) : Effect
     data class Haptic(val kind: HapticKind) : Effect
+    /** A start or stop sound is due. The reducer says when; the player decides whether and how loud. */
+    data class Sound(val kind: SoundKind) : Effect
     data class Message(val code: Code) : Effect
 }
 
@@ -77,7 +83,7 @@ object Session {
             is Arming -> when (event) {
                 is FirstBuffer -> {
                     val mode = if (state.lockOnReady) Mode.LOCKED else Mode.HOLD
-                    machine.go(Recording(state.id, mode), Haptic(HapticKind.TICK))
+                    machine.go(Recording(state.id, mode), Haptic(HapticKind.TICK), Sound(SoundKind.START))
                 }
                 is Release -> when {
                     state.lockOnReady -> same
@@ -99,10 +105,14 @@ object Session {
                 is Release -> when {
                     state.mode == Mode.LOCKED -> same
                     event.heldMs < machine.holdThresholdMs -> machine.go(state.copy(mode = Mode.LOCKED))
-                    else -> machine.go(Stopping(state.id), StartTail(state.id), Haptic(HapticKind.STOP))
+                    else -> machine.go(
+                        Stopping(state.id, stopSound = true), StartTail(state.id), Haptic(HapticKind.STOP),
+                    )
                 }
                 is Press -> when (state.mode) {
-                    Mode.LOCKED -> machine.go(Stopping(state.id), StartTail(state.id), Haptic(HapticKind.STOP))
+                    Mode.LOCKED -> machine.go(
+                        Stopping(state.id, stopSound = true), StartTail(state.id), Haptic(HapticKind.STOP),
+                    )
                     Mode.HOLD -> same
                 }
                 // The gesture classifier sends Drag only before the hold threshold: the touch was a drag, not speech.
@@ -112,30 +122,41 @@ object Session {
                 }
                 // The system took the touch: keep the take, but do not type into a field the user may have left.
                 TouchCancelled -> when (state.mode) {
-                    Mode.HOLD -> machine.go(Stopping(state.id, autoInsert = false), StartTail(state.id))
+                    Mode.HOLD -> machine.go(
+                        Stopping(state.id, autoInsert = false, stopSound = true), StartTail(state.id),
+                    )
                     Mode.LOCKED -> same
                 }
-                is StopRequested -> machine.go(Stopping(state.id), StartTail(state.id), Message(event.reason))
+                // The limit and the silence check are stops of ours: they get the stop sound. A call, the system
+                // stopping the mic service and a mic failure (below) end quietly.
+                is StopRequested -> {
+                    val stopSound = event.reason == Code.TAKE_LIMIT || event.reason == Code.LOCKED_SILENCE
+                    machine.go(Stopping(state.id, stopSound = stopSound), StartTail(state.id), Message(event.reason))
+                }
                 is CaptureFailed -> machine.go(Stopping(state.id), Message(event.code))
                 Cancel -> machine.go(Idle, *cancelled(state.id))
                 // The bubble went with the service: nothing else could stop a locked take, and no chip could offer its
                 // text. It stops and keeps its audio; its text waits in history.
-                ServiceGone -> machine.go(Stopping(state.id, autoInsert = false), StartTail(state.id))
+                ServiceGone -> machine.go(Stopping(state.id, autoInsert = false, stopSound = true), StartTail(state.id))
                 else -> same
             }
             is Stopping -> when (event) {
                 is TailDone -> when {
                     event.hasSpeech -> machine.go(
                         Transcribing(state.id, state.autoInsert, samples = event.samples),
+                        *owedStopSound(state),
                         StopForeground(state.id),
                         FinishTranscription(state.id),
                     )
                     // A silent take under 1 s is dropped; a longer one keeps its audio in history. Either way the queue
                     // session opened at the press ends here: DeleteSession cancels it, and so does AbortEngine.
-                    event.samples < 16_000 ->
-                        machine.go(Idle, StopForeground(state.id), DeleteSession(state.id), Message(Code.NO_SPEECH))
+                    event.samples < 16_000 -> machine.go(
+                        Idle, *owedStopSound(state), StopForeground(state.id), DeleteSession(state.id),
+                        Message(Code.NO_SPEECH),
+                    )
                     else -> machine.go(
                         Idle,
+                        *owedStopSound(state),
                         StopForeground(state.id),
                         AbortEngine(state.id),
                         SaveOutcome(state.id, Outcome.NO_SPEECH),
@@ -147,6 +168,13 @@ object Session {
                 // and later started a HOLD take that kept recording.
                 is Press -> machine.go(state, Haptic(HapticKind.REJECT))
                 ServiceGone -> machine.go(state.copy(autoInsert = false))
+                // A mic failure, a call or the system stopping the mic service during the tail takes back the stop
+                // sound: the take still ends with its tail, but quietly, as when one of them comes while recording.
+                is CaptureFailed -> machine.go(state.copy(stopSound = false))
+                is StopRequested -> when (event.reason) {
+                    Code.CALL, Code.FOREGROUND_STOPPED -> machine.go(state.copy(stopSound = false))
+                    else -> same
+                }
                 else -> same
             }
             is Transcribing -> when (event) {
@@ -214,6 +242,10 @@ object Session {
 
     private fun started(id: String) =
         arrayOf<Effect>(CreateRow(id), StartForeground(id), StartCapture(id), EnsureEngineLoaded(id), PinTarget(id))
+
+    // The stop sound comes with the tail's end, not the stop: the mic is closed by then, so it can't land in the take.
+    private fun owedStopSound(state: Stopping): Array<Effect> =
+        if (state.stopSound) arrayOf(Sound(SoundKind.STOP)) else emptyArray()
 
     // The take ended before any speech worth keeping (in Arming, or a drag early in a hold): its row and file go.
     private fun discarded(id: String) =

@@ -2,7 +2,7 @@
 
 | Path | What is there |
 |---|---|
-| `decisions/` | Why the build and the engine are the way they are, with the measurements behind each choice |
+| `decisions/` | Why the build, the engine and the start and stop sounds are the way they are, with the measurements behind each choice |
 | `benchmarks/` | Dated speed and accuracy results, each with its method and caveats |
 | `brand/` | The brand kit: `common/` (logo, bubble art, colours, fonts, illustration style), `android/` (Google Play) and `ios/` (App Store) |
 | `design/` | The design boards the shipped screens were built from: onboarding v4 for Android and iPhone |

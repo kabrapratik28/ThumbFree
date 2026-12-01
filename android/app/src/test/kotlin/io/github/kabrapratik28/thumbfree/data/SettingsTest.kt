@@ -2,10 +2,13 @@ package io.github.kabrapratik28.thumbfree.data
 
 import android.content.Context
 import com.google.common.truth.Truth.assertThat
+import com.google.common.truth.Truth.assertWithMessage
 import io.github.kabrapratik28.thumbfree.core.models.Catalog
 import io.github.kabrapratik28.thumbfree.core.session.BubblePlacement.Spot
 import io.github.kabrapratik28.thumbfree.core.session.BubbleStyle
 import io.github.kabrapratik28.thumbfree.core.session.PreviewPlace
+import io.github.kabrapratik28.thumbfree.core.session.SoundCues
+import io.github.kabrapratik28.thumbfree.core.session.SoundSet
 import java.io.File
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -194,6 +197,67 @@ class SettingsTest {
         assertThat(Settings(prefs).bubbleSpot).isEqualTo(Spot(1f, 0.75f))
         Settings(prefs).bubbleSpot = null
         assertThat(Settings(prefs).bubbleSpot).isNull()
+    }
+
+    // The start and stop sounds are off until the owner turns them on, then at half volume with the Drop set until
+    // they pick; a bare SoundCues() says the same, so anything built from the defaults starts with the sounds off.
+    @Test
+    fun soundsAreOffAtHalfVolumeDropByDefault() {
+        assertThat(Settings(prefs).soundCues).isEqualTo(SoundCues(false, 50, SoundSet.DROP))
+        assertThat(SoundCues()).isEqualTo(SoundCues(false, 50, SoundSet.DROP))
+    }
+
+    // A pick is kept, each part under its own key: those names stay the same across releases.
+    @Test
+    fun soundCuesRoundTrip() {
+        Settings(prefs).soundCues = SoundCues(true, 80, SoundSet.TICK)
+
+        assertThat(Settings(prefs).soundCues).isEqualTo(SoundCues(true, 80, SoundSet.TICK))
+        assertThat(prefs.getBoolean("sounds_on", false)).isTrue()
+        assertThat(prefs.getInt("sounds_volume", 0)).isEqualTo(80)
+        assertThat(prefs.getString("sounds_set", null)).isEqualTo("TICK")
+    }
+
+    // A volume from a later build or a damaged file neither crashes nor leaves the sounds on but silent: it reads as
+    // the nearest bound, 10 or 100.
+    @Test
+    fun aStoredVolumeOutsideReadsAsTheNearestBound() {
+        prefs.edit().putInt("sounds_volume", 0).commit()
+        assertThat(Settings(prefs).soundCues.volume).isEqualTo(10)
+        prefs.edit().putInt("sounds_volume", -1).commit()
+        assertThat(Settings(prefs).soundCues.volume).isEqualTo(10)
+        prefs.edit().putInt("sounds_volume", 500).commit()
+        assertThat(Settings(prefs).soundCues.volume).isEqualTo(100)
+    }
+
+    // A sound set this build doesn't know reads as Drop, the default: Marimba and Pop, which an earlier build offered,
+    // and a name a later build may add.
+    @Test
+    fun anUnknownSoundSetReadsAsDrop() {
+        for (name in listOf("MARIMBA", "POP", "THEREMIN")) {
+            prefs.edit().putString("sounds_set", name).commit()
+
+            assertWithMessage(name).that(Settings(prefs).soundCues.set).isEqualTo(SoundSet.DROP)
+        }
+    }
+
+    // A value of another type under a key (a damaged file, a later build) reads as that key's default, where a typed
+    // read would throw and take down the screen; the other two keys keep their values.
+    @Test
+    fun aStoredValueOfTheWrongTypeReadsAsTheDefault() {
+        val picked = SoundCues(true, 80, SoundSet.TICK)
+
+        Settings(prefs).soundCues = picked
+        prefs.edit().putString("sounds_volume", "x").commit()
+        assertThat(Settings(prefs).soundCues).isEqualTo(picked.copy(volume = 50))
+
+        Settings(prefs).soundCues = picked
+        prefs.edit().putInt("sounds_on", 1).commit()
+        assertThat(Settings(prefs).soundCues).isEqualTo(picked.copy(on = false))
+
+        Settings(prefs).soundCues = picked
+        prefs.edit().putInt("sounds_set", 3).commit()
+        assertThat(Settings(prefs).soundCues).isEqualTo(picked.copy(set = SoundSet.DROP))
     }
 
     // Live preview (experimental): off, and the old settings row's "live_preview" turns nothing on; a test or
