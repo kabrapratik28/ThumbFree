@@ -4,8 +4,8 @@
   tools/make-sounds.py <out dir>         writes sound_drop_start.wav, sound_drop_stop.wav, sound_tick_start.wav and
                                          sound_tick_stop.wav there
   tools/make-sounds.py --check [dir ...] makes the four sounds in memory and exits 1 if a file in each dir is missing or
-                                         any of its samples differs by more than 2 PCM16 steps, so the files the app
-                                         ships and this script stay in step. With no dir it checks every sounds folder
+                                         any of its samples differs by more than 2 PCM16 steps, so the files the apps
+                                         ship and this script stay in step. With no dir it checks every sounds folder
                                          there is: android/app/src/main/res/raw, and ios/App/Sounds when it exists
 
 Drop is a short bloop that rises to start and falls to stop. Tick is a soft wooden tick to start and two lower ticks to
@@ -16,8 +16,8 @@ most -1 dBFS. 48 kHz mono PCM16.
 The noise is seeded. The first script made six candidate sets from one generator seeded with 7, and the owner picked
 Drop and Tick from its files by ear. Here each set's noise starts from the PCG64 state that seed 7 had reached at that
 point (TICK_STRIKES, DROP_ROOMS, TICK_ROOMS), so the files are byte for byte the ones picked, come out the same on every
-run, and one set never depends on another. The Android app ships the files as they come out, in
-android/app/src/main/res/raw/. Needs numpy (made with numpy 2.3).
+run, and one set never depends on another. The apps ship the files as they come out, in android/app/src/main/res/raw/
+and ios/App/Sounds/. Needs numpy (made with numpy 2.3).
 
 The states only keep the approved bytes; nothing else depends on them. A deliberate change to a sound may reseed freely
 (any PCG64 state, or np.random.default_rng(n)). If --check fails after a numpy upgrade, its random streams changed:

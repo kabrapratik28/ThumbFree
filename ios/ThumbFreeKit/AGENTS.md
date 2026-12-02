@@ -21,6 +21,9 @@ take (`Live/`) and the model catalog (`Models/`). `TFEngine` runs Parakeet TDT o
   cursor at insertion. These files port the Android rules and their golden test rows: change a rule on both apps, with
   the same test rows, and keep the ported files' credit in `THIRD_PARTY_NOTICES.md` at the repository root.
 - `TakeReducer` is a pure reducer, (state, event) to (state, effects); the app's `SessionHost` runs the effects.
+- `TakeReducer` emits `.playSound`: the start sound at a take's first audio, the stop sound at its `tailDone` after a
+  stop of ours (a release, a stop tap, the 15 minute limit or the 2 minute silence stop). A cancel, a session end or a
+  capture failure before then means no stop sound, so the host sends the last two before the capture's `tailDone`.
 - `Models/ModelCatalog.swift` is written by `tools/gen-catalog.py` from `docs/models/model-manifest.json`: change the
   manifest, then rerun the tool.
 

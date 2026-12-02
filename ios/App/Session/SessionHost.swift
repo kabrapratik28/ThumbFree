@@ -117,6 +117,9 @@ import TFCore
     /// History's retention rule (Settings), applied after every take: days kept and the most takes kept, nil for no limit.
     var keepDays = Retention.defaultDays
     var keepCount = Retention.defaultCount
+    /// Plays the reducer's start and stop sounds as Settings has them (`AppSettings.apply(to:)`). The app plays them,
+    /// since it owns the audio session; the keyboard never does.
+    let sounds: SoundPlayer
     private let deliveryTimeoutMs: Int
     /// The object interruption notifications must carry to end this host's session. Real iOS posts them with
     /// `AVAudioSession.sharedInstance()`; tests can inject their own object so a process-wide post in one test never
@@ -164,10 +167,11 @@ import TFCore
     init(history: HistoryStore, shared: SharedStore, engine: EngineSource, idleTimeout: TimeInterval = 300,
          deliveryTimeoutMs: Int = DeliveryTable.timeoutMs, interruptionSource: AnyObject = AVAudioSession.sharedInstance(),
          returnDelayMs: Int = 0, fallbackDelayMs: Int = 1_500, defaults: UserDefaults = .standard,
-         makeSource: @escaping @MainActor () -> AudioSource) {
+         sounds: SoundPlayer = SoundPlayer(), makeSource: @escaping @MainActor () -> AudioSource) {
         self.history = history
         self.shared = shared
         self.defaults = defaults
+        self.sounds = sounds
         // No count yet: an update from a version that kept none, or a first launch. A take in History means ThumbFree has
         // worked here before, so the count starts at 1 and Home offers no first try. Saved either way, so it is decided
         // once. Never from the welcome being done: UI tests launch with it done after a reset and expect Try it.
@@ -395,6 +399,13 @@ import TFCore
         stopSource()
     }
 
+    /// Settings' Play the sounds: the preview plays only with no take live, since a take's mic is open, or about to
+    /// open, and would record it.
+    func previewSounds() async {
+        guard status.take == .idle else { return }
+        await sounds.preview()
+    }
+
     // MARK: Events and effects
 
     func send(_ event: TakeEvent) {
@@ -449,6 +460,8 @@ import TFCore
             case .message(let message):
                 status.message = message.text
                 messageAt = Date()
+            case .playSound(let kind):
+                sounds.play(kind)
             }
         }
     }
@@ -477,6 +490,9 @@ import TFCore
     }
 
     private func startTakeCapture(_ id: UUID) {
+        // Before the take's recording begins: a preview's stop sound still to come, or the last take's stop sound still
+        // playing, never plays into it. Its own start sound comes after this.
+        sounds.hush()
         transcriber.loadIfNeeded() // a load that failed earlier in this same session gets a fresh try
         let live = LiveFeed(transcriber.newTake()) { [weak self] in self?.endTail(id) }
         do {
@@ -653,6 +669,9 @@ import TFCore
     }
 
     private func consume(_ block: [Float]) {
+        // An empty block is no audio (the converter hands one over when it fails): it neither makes the mic ready,
+        // which would play a start sound no sample backs, nor tells the stall check that the mic still sends audio.
+        guard !block.isEmpty else { return }
         ticksSinceAudio = 0
         let first = !status.micOn
         if first {
@@ -741,6 +760,9 @@ import TFCore
         // The mic went quiet with no error (AVAudioEngine stops on a route or configuration change or a media services
         // reset, or another app took the input): end the session; a recording take keeps what it captured. Only once
         // the mic has sent audio, never while start() waits on the permission prompt.
+        // ponytail: a route lost within about 1 s of a press or of a tail's end gives a false start sound (the take
+        // records nothing until this check ends it) or a stop sound that this check comes too late to take back. End
+        // the session on AVAudioEngineConfigurationChange, and keep this check as the fallback.
         if status.micOn {
             ticksSinceAudio += 1
             if ticksSinceAudio >= Self.stalledTicks { endSession(.captureStalled) }

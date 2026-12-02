@@ -30,10 +30,10 @@ import TFEngine
     }
 
     func host(engine: EngineSource = .fixed(fixed), idleTimeout: TimeInterval = 300,
-              interruptionSource: AnyObject = AVAudioSession.sharedInstance(),
+              interruptionSource: AnyObject = AVAudioSession.sharedInstance(), sounds: SoundPlayer = SoundPlayer(),
               source: @escaping @MainActor () throws -> AudioSource) -> SessionHost {
         SessionHost(history: history, shared: shared, engine: engine, idleTimeout: idleTimeout,
-                    interruptionSource: interruptionSource, defaults: defaults) {
+                    interruptionSource: interruptionSource, defaults: defaults, sounds: sounds) {
             (try? source()) ?? MuteSource()
         }
     }
@@ -80,6 +80,126 @@ import TFEngine
         #expect(try shared.outbox().last?.state == .typed)
         #expect(try shared.status()?.session == .ready) // the mic stays open for the next take
         #expect(host.historyChanges >= 3) // created, staged, typed: the History tab follows along
+    }
+
+    // The mic is ready: a take's first audio plays the start sound, from the set and at the volume Settings gave. The
+    // stop tap's stop sound waits for the tail's end, once the take's recording has closed. JFK comes all at once, then
+    // nothing, so the tail ends by its cap on the host's clock seam, at once, well before the 1 s stall check.
+    @Test func aTakesFirstAudioPlaysTheStartSound() async throws {
+        let log = SoundLog()
+        let host = host(sounds: log.player(SoundCues(on: true, volume: 30, set: .tick))) { try self.jfk() }
+        host.deliverInApp = { _ in }
+        let clock = ManualClock()
+        host.tailClockMs = { clock.ms }
+        let take = UUID()
+        host.pressInApp(take)
+        host.releaseInApp(take)
+        #expect(log.sounds.isEmpty) // arming (its phase reads recording): the mic has sent nothing yet
+        try await waitUntil { host.status.micOn } // the first block sets it, and sends firstAudio in the same step
+        #expect(log.sounds == [SoundLog.Sound(file: "sound_tick_start.wav", volume: 0.3)])
+        host.pressInApp(UUID())
+        host.releaseInApp(take)
+        clock.ms = StopTailPolicy.capMs + 50
+        try await waitUntil { host.status.take == .idle }
+        #expect(log.files == ["sound_tick_start.wav", "sound_tick_stop.wav"])
+    }
+
+    // The converter hands over an empty block when it fails (MicAudioSource): that is no audio, so the mic is not ready
+    // and no start sound plays. The first real block makes it ready, and the start sound plays then.
+    @Test func anEmptyBlockPlaysNoStartSound() async throws {
+        let log = SoundLog()
+        let mic = HandSource()
+        let host = host(sounds: log.player(SoundCues(on: true))) { mic }
+        let take = UUID()
+        host.pressInApp(take)
+        host.releaseInApp(take)
+        try await waitUntil { mic.started }
+        mic.send([])
+        try await Task.sleep(for: .milliseconds(100)) // the block reaches the host
+        #expect(!host.status.micOn)
+        #expect(log.sounds.isEmpty)
+        mic.send([Float](repeating: 0.1, count: FileAudioSource.blockSamples))
+        try await waitUntil { host.status.micOn }
+        #expect(log.files == ["sound_drop_start.wav"])
+        host.endSession()
+    }
+
+    // A converter that fails on every buffer sends only empty blocks: the mic runs but no audio comes, so the take ends
+    // at the arming timeout with no sound and no trace, and the session closes so the next tap tries the mic again.
+    @Test func onlyEmptyBlocksEndTheTakeAtTheArmingTimeoutWithNoSound() async throws {
+        let log = SoundLog()
+        let host = host(sounds: log.player(SoundCues(on: true))) { EmptyBlockSource() }
+        host.pressInApp(UUID())
+        try await waitUntil(.seconds(5)) { host.status.take == .idle }
+        #expect(host.status.message == TakeMessage.micNotReady.text)
+        #expect(host.status.session == .off)
+        #expect(log.sounds.isEmpty)
+        #expect(try history.all().isEmpty)
+    }
+
+    // A converter that starts failing during a take hands over only empty blocks from then on. They are no audio, so
+    // they never keep the mic counted as on: the stall check ends the session about 1 s later, as for a mic gone quiet.
+    @Test func emptyBlocksNeverKeepAStalledMicOn() async throws {
+        let host = host { EmptyBlockSource(after: [Float](repeating: 0.1, count: 16_000)) } // 1 s of sound first
+        host.deliverInApp = { _ in }
+        let take = UUID()
+        host.pressInApp(take)
+        host.releaseInApp(take)
+        try await waitUntil { host.status.micOn }
+        try await waitUntil(.seconds(3)) { host.status.session == .off }
+        #expect(host.status.message == TakeMessage.captureStalled.text)
+        try await waitUntil { host.status.take == .idle }
+    }
+
+    // Play the sounds plays nothing while a take is live, from the press on: the take's mic is open, or about to open,
+    // and would record the preview. With no take, it plays.
+    @Test func playTheSoundsPlaysOnlyWithNoTakeLive() async throws {
+        let log = SoundLog()
+        let host = host(sounds: log.player(SoundCues(on: true))) { MuteSource() }
+        let take = UUID()
+        host.pressInApp(take)
+        host.releaseInApp(take)
+        try #require(host.status.take == .recording) // arming reads as recording: the mic has sent nothing yet
+        await host.previewSounds()
+        #expect(log.sounds.isEmpty)
+        host.send(.cancel(take))
+        await host.previewSounds()
+        #expect(log.files == ["sound_drop_start.wav", "sound_drop_stop.wav"])
+        host.endSession()
+    }
+
+    // A take hushes the player when it starts: a preview's stop sound still to come never plays, even when the take's
+    // mic starts after it was due, and the take's own start sound still plays once the mic is ready.
+    @Test func aTakeHushesAPreviewsStopSound() async throws {
+        let log = SoundLog()
+        let host = host(sounds: log.player(SoundCues(on: true))) {
+            try FileAudioSource(url: TestFiles.url("jfk.wav"), realTime: true, startDelay: .seconds(1))
+        }
+        let preview = Task { await host.previewSounds() }
+        try await waitUntil { log.sounds.count == 1 } // the preview's start sound: its stop sound is 700 ms away
+        let take = UUID()
+        host.pressInApp(take)
+        host.releaseInApp(take)
+        await preview.value
+        try await waitUntil { host.status.micOn } // 1 s after the press, after the preview's stop sound was due
+        #expect(log.files == ["sound_drop_start.wav", "sound_drop_start.wav"])
+        host.send(.cancel(take))
+        host.endSession()
+    }
+
+    // In a live session the start sound plays at the press, after the take's hush: the hush never cuts it off. The
+    // app's own file player, silent at volume 0.
+    @Test func aLiveSessionsTakeKeepsItsStartSound() async throws {
+        let start = try #require(SoundPlayer.url(.drop, .start))
+        let sounds = SoundPlayer { url, _ in SoundPlayer.playFile(url, volume: 0) }
+        sounds.cues = SoundCues(on: true)
+        let host = host(sounds: sounds) { LoudSource() }
+        #expect(await host.startIdleSession()) // the mic is on, with no take yet
+        let take = UUID()
+        host.pressInApp(take)
+        #expect(SoundPlayer.players[start]?.isPlaying == true)
+        host.send(.cancel(take))
+        host.endSession()
     }
 
     // Delete takes the take's outbox item with it, so no keyboard offers its text again; other takes stay.
@@ -762,6 +882,23 @@ import TFEngine
         #expect(try history.record(take)?.status == .inserted)
     }
 
+    // End session during the stop tail: the take still ends with its tail, but with no stop sound, since the host tells
+    // the reducer the session ended before the tail is done. A call ends it the same way. A lost route ends it too, but
+    // only at the stall check, which can come after the tail (the record's known limit). The tail's clock stands still,
+    // so only End session can end the tail here.
+    @Test func endSessionDuringTheStopTailPlaysNoStopSound() async throws {
+        let loud = try TestFiles.wav([Float](repeating: 0.1, count: 48_000), in: root)
+        let log = SoundLog()
+        let host = host(sounds: log.player(SoundCues(on: true))) { try FileAudioSource(url: loud, realTime: false) }
+        host.deliverInApp = { _ in }
+        host.tailClockMs = { 0 }
+        _ = try await tapTake(host) { host.recordedMs >= 3_000 }
+        #expect(host.status.take == .stopping)
+        host.endSession()
+        try await waitUntil { host.status.take == .idle }
+        #expect(log.files == ["sound_drop_start.wav"])
+    }
+
     // The stop tail's cap (StopTailPolicy, 350 ms) runs on the host's own clock seam, not the wall clock. Sound runs to
     // the end of the clip first (as endSessionDuringTheStopTailKeepsTheTake), so only the 50 ms timer's check can end
     // the tail here; jumping the seam past the cap ends it well under the real 350 ms, proving the timer asks the seam.
@@ -920,6 +1057,44 @@ import TFEngine
             while !Task.isCancelled {
                 onSamples(block)
                 try? await Task.sleep(for: .milliseconds(20)) // real-time pacing (as ClipThenSilence): a busy loop starves the load task
+            }
+        }
+    }
+
+    func stop() {
+        task?.cancel()
+        task = nil
+    }
+}
+
+/// A microphone the test feeds by hand, block by block (`send`), once its start has run.
+@MainActor private final class HandSource: AudioSource {
+    private var onSamples: (@Sendable ([Float]) -> Void)?
+    var started: Bool { onSamples != nil }
+
+    func start(_ onSamples: @escaping @Sendable ([Float]) -> Void) async throws { self.onSamples = onSamples }
+
+    func stop() { onSamples = nil }
+
+    func send(_ block: [Float]) { onSamples?(block) }
+}
+
+/// A microphone whose converter fails on every buffer after `first` (nothing by default): it runs, but from then on it
+/// hands over an empty block every 20 ms.
+@MainActor private final class EmptyBlockSource: AudioSource {
+    private let first: [Float]
+    private var task: Task<Void, Never>?
+    init(after first: [Float] = []) { self.first = first }
+
+    func start(_ onSamples: @escaping @Sendable ([Float]) -> Void) async throws {
+        let first = first, size = FileAudioSource.blockSamples
+        task = Task {
+            for start in stride(from: 0, to: first.count, by: size) {
+                onSamples(Array(first[start..<min(start + size, first.count)]))
+            }
+            while !Task.isCancelled {
+                onSamples([])
+                try? await Task.sleep(for: .milliseconds(20))
             }
         }
     }
