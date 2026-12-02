@@ -51,6 +51,28 @@ import XCTest
         XCTAssertTrue(ThumbFreeUI.wait(until: 10) { toggle.value as? String == "1" })
     }
 
+    // Sounds: off until you turn them on, with the footer saying how they play before you do. On, the volume (50
+    // percent until you move it), the sound and Play the sounds show.
+    func testSoundsAreOffAndShowTheirControlsWhenOn() throws {
+        let app = ThumbFreeUI.launch()
+        app.tabBars.buttons["Settings"].tap()
+        let sounds = find("settings.sounds", in: app)
+        XCTAssertTrue(sounds.waitForExistence(timeout: 5))
+        XCTAssertEqual(sounds.value as? String, "0")
+        // The footer is on screen with the switch off, so the volume, which would sit between the two, would be too.
+        XCTAssertTrue(ThumbFreeUI.wait(for: find("settings.soundsFooter", in: app), toContain: "even in silent mode", timeout: 5))
+        XCTAssertFalse(ThumbFreeUI.element("settings.soundVolume", in: app).exists)
+        ThumbFreeUI.shot("settings-sounds-off")
+        sounds.switches.firstMatch.tap() // the row carries the identifier; the switch inside it takes the tap
+        XCTAssertTrue(ThumbFreeUI.wait(until: 10) { sounds.value as? String == "1" })
+        XCTAssertTrue(ThumbFreeUI.wait(for: find("settings.soundVolume", in: app), toContain: "50 percent", timeout: 5))
+        XCTAssertTrue(find("settings.soundSet", in: app).exists)
+        let play = find("settings.playSounds", in: app)
+        XCTAssertTrue(play.exists)
+        XCTAssertTrue(play.isEnabled) // no take is live
+        ThumbFreeUI.shot("settings-sounds-on")
+    }
+
     // A model whose download failed offers Try again, and VoiceOver hears which model it is for. (The fixture is no
     // Multilingual model, so that download fails its file check at once.)
     func testAFailedDownloadNamesItsModel() throws {

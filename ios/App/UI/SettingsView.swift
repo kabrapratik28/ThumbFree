@@ -2,8 +2,8 @@ import SwiftUI
 import TFCore
 
 /// The Settings tab, as on Android and adapted to iOS: Setup, Speech model, Session length (in place of the bubble's
-/// settings), History, Dictionary and About. Each model's Download, Cancel and Delete sit in its own row here rather
-/// than on a separate page: two models fit one list, and a pushed page would only hide them one tap deeper.
+/// settings), Sounds, History, Dictionary and About. Each model's Download, Cancel and Delete sit in its own row here
+/// rather than on a separate page: two models fit one list, and a pushed page would only hide them one tap deeper.
 struct SettingsView: View {
     let host: SessionHost
     let models: SpeechModels
@@ -69,6 +69,7 @@ struct SettingsView: View {
                          + Self.autoReturnFooter)
                 }
                 .listRowBackground(Theme.card)
+                soundsSection
                 Section {
                     Picker("Keep takes for", selection: Binding(get: { settings.keepDays }, set: { propose(days: $0, count: settings.keepCount) })) {
                         ForEach(Retention.dayChoices, id: \.self) { Text(Self.days($0)).tag($0) }
@@ -124,6 +125,52 @@ struct SettingsView: View {
         }
     }
 
+    /// The start and stop sounds: the switch, and while it is on the volume, the sound and Play the sounds (they would
+    /// change nothing while it is off). The footer shows either way, so you know they play in silent mode before you
+    /// turn them on.
+    private var soundsSection: some View {
+        Section {
+            Toggle("Start and stop sounds", isOn: Binding(get: { settings.soundsOn }, set: { settings.soundsOn = $0 }))
+                .accessibilityIdentifier("settings.sounds")
+            if settings.soundsOn {
+                LabeledContent("Volume") { Text("\(settings.soundVolume)%").foregroundStyle(Theme.inkSoft) }
+                    .accessibilityHidden(true) // the slider below says the same: "Volume, 50 percent"
+                Slider(value: Binding(get: { Double(settings.soundVolume) }, set: { value in
+                    // Each save tells the host, and a drag may report the same step many times.
+                    let volume = Int(value.rounded())
+                    if volume != settings.soundVolume { settings.soundVolume = volume }
+                }), in: Double(SoundCues.volumes.lowerBound)...Double(SoundCues.volumes.upperBound), step: 10) {
+                    Text("Volume")
+                } minimumValueLabel: {
+                    Image(systemName: "speaker.fill").foregroundStyle(Theme.inkSoft).accessibilityHidden(true)
+                } maximumValueLabel: {
+                    Image(systemName: "speaker.wave.3.fill").foregroundStyle(Theme.inkSoft).accessibilityHidden(true)
+                }
+                .accessibilityValue("\(settings.soundVolume) percent")
+                .accessibilityIdentifier("settings.soundVolume")
+                Picker("Sound", selection: Binding(get: { settings.soundSet }, set: { settings.soundSet = $0 })) {
+                    ForEach(SoundSet.allCases, id: \.self) { Text(Self.soundName($0)).tag($0) }
+                }
+                .accessibilityIdentifier("settings.soundSet")
+                // Not while a take is live: its mic is open, or about to open, and would record the preview. The host
+                // checks again as the preview starts (`previewSounds()`).
+                Button {
+                    Task { await host.previewSounds() }
+                } label: {
+                    Label("Play the sounds", systemImage: "play.fill")
+                }
+                .disabled(host.status.take != .idle)
+                .accessibilityIdentifier("settings.playSounds")
+            }
+        } header: {
+            heading("Sounds")
+        } footer: {
+            Text("One sound when ThumbFree is ready for you to speak, another when it stops. They play at your iPhone's volume, even in silent mode.")
+                .accessibilityIdentifier("settings.soundsFooter")
+        }
+        .listRowBackground(Theme.card)
+    }
+
     private func heading(_ text: String) -> some View { Text(text).foregroundStyle(Theme.heading) }
 
     /// A rule that would delete takes now asks first; one that deletes nothing is saved at once.
@@ -148,6 +195,12 @@ struct SettingsView: View {
     static func minutes(_ value: Int) -> String { "\(value) minutes" }
     static func days(_ value: Int?) -> String { value.map { "\($0) days" } ?? "Forever" }
     static func takes(_ value: Int?) -> String { value.map { $0.formatted() + " takes" } ?? "No limit" }
+    static func soundName(_ set: SoundSet) -> String {
+        switch set {
+        case .drop: "Drop"
+        case .tick: "Tick"
+        }
+    }
 
     /// "Recordings use 2 MB on this iPhone.", or "under 1 MB".
     static func recordings(_ bytes: Int64) -> String {

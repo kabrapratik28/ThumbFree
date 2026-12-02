@@ -22,6 +22,26 @@ import Testing
         #expect(abs(session.preferredIOBufferDuration - 0.02) < 0.001)
     }
 
+    // A sound sets the session only when it is not set so already: a preview or a set change during a live session
+    // never touches the session the mic runs in.
+    @Test func aSoundLeavesASetSessionAlone() throws {
+        let session = AVAudioSession.sharedInstance()
+        try AudioSessionSetup.configure(session)
+        #expect(!AudioSessionSetup.configureIfNeeded(session))
+    }
+
+    // The decision alone, both ways, with no shared session: set up means our category with at least our options. Any
+    // other session gets ours: in iOS's default category a sound would be muted in silent mode and stop other apps'
+    // audio.
+    @Test func aSessionIsSetUpOnlyInOurCategoryWithOurOptions() {
+        let ours = AudioSessionSetup.options
+        #expect(AudioSessionSetup.isSetUp(category: .playAndRecord, options: ours))
+        #expect(AudioSessionSetup.isSetUp(category: .playAndRecord, options: ours.union(.duckOthers)))
+        #expect(!AudioSessionSetup.isSetUp(category: .soloAmbient, options: [])) // iOS's default
+        #expect(!AudioSessionSetup.isSetUp(category: .playback, options: [.mixWithOthers])) // the floating guide's
+        #expect(!AudioSessionSetup.isSetUp(category: .playAndRecord, options: [.mixWithOthers, .defaultToSpeaker]))
+    }
+
     // One second of a 1 kHz tone at 48 kHz stereo, in 20 ms buffers, comes out as one second at 16 kHz mono:
     // 16,000 samples (less the converter's few samples of latency) and 2,000 zero crossings.
     @Test func theResamplerTurns48kStereoInto16kMono() throws {

@@ -5,7 +5,8 @@ import Testing
 // The take invariants and the Delivery table over 10,000 seeded random event sequences: one take at a
 // time, every take ends exactly once, no delivery after a cancel, audio deleted only for silent short takes, a
 // replayed or late keyboard command or a tap naming an ended take changes nothing, and the machine always gets back
-// to idle.
+// to idle. The sounds too: a take gets one start sound, when its mic gets ready, and one stop sound, when its tail
+// ends after a stop of ours, never after a cancel, a session end or a capture failure.
 @Suite struct TakePropertyTests {
     static let old = UUID(uuidString: "00000000-0000-0000-0000-0000000000FF") ?? UUID()
 
@@ -13,6 +14,8 @@ import Testing
         var visited = Set<String>()
         var failed = false
         var deliveringSeeds = 0 // seeds whose machine reached delivering
+        var sounds = Set<SoundKind>() // the sounds asked for, over all seeds
+        var revokedTails = 0 // tails whose owed stop sound a session end or a capture failure took back
         for seed in 0..<10_000 where !failed {
             var rng = SplitMix64(seed: UInt64(seed))
             var machine = TakeReducer()
@@ -27,6 +30,10 @@ import Testing
             var recorded = Set<UUID>() // takes that reached recording
             var inOutbox = Set<UUID>()
             var delivered = false
+            var startSounded = Set<UUID>() // takes that got their start sound
+            var stopSounded = Set<UUID>() // takes that got their stop sound
+            var stopped = Set<UUID>() // takes a stop of ours sent into their tail (startStopTail)
+            var endedQuietly = Set<UUID>() // takes a session end or a capture failure ended, recording or in the tail
 
             func check(_ ok: Bool, _ what: @autoclosure () -> String) { // the message is only built for a failure
                 guard !ok, !failed else { return }
@@ -41,6 +48,27 @@ import Testing
                 if noOp { check(next == machine && effects.isEmpty, "\(event) should change nothing in \(before)") }
                 // The tail's capture closes when tailDone takes the machine out of stopping.
                 if case .stopping(let id, _) = before, case .tailDone = event, next.state != before { capturing.remove(id) }
+                // A session end or a capture failure for the live take, while it records or its tail runs, ends it
+                // quietly. Noted before the effects are checked, so the sound checks below see it.
+                var quietEnd = false
+                switch (event, before) {
+                case (.sessionEnded, .recording), (.sessionEnded, .stopping):
+                    quietEnd = true
+                case (.captureFailed(let id, _), .recording(let live, _, _)), (.captureFailed(let id, _), .stopping(let live, _)):
+                    quietEnd = id == live
+                default:
+                    break
+                }
+                if quietEnd, let live = before.takeID, endedQuietly.insert(live).inserted, case .stopping = before,
+                   stopped.contains(live) {
+                    revokedTails += 1
+                }
+                // The stop sound is due exactly when a stop of ours sent the take into its tail and nothing took it
+                // back, and then it is the first effect of the tail's end.
+                if case .stopping(let id, _) = before, case .tailDone(let named, _, _) = event, named == id {
+                    let due = stopped.contains(id) && !endedQuietly.contains(id)
+                    check(due == (effects.first == .playSound(.stop)), "tailDone of \(id): stop sound due \(due), effects \(effects)")
+                }
                 for effect in effects {
                     switch effect {
                     case .createTake(let id):
@@ -74,6 +102,29 @@ import Testing
                         check(!recorded.contains(id) || shortSilent, "audio of \(id) deleted after it recorded")
                         ended[id, default: 0] += 1
                         capturing.remove(id)
+                    case .startStopTail(let id):
+                        stopped.insert(id)
+                    case .playSound(.start):
+                        sounds.insert(.start)
+                        // The mic just got ready for this take, once.
+                        if case .arming(let id, _) = before, case .recording(let now, _, _) = next.state, id == now {
+                            check(startSounded.insert(id).inserted, "a second start sound for \(id)")
+                        } else {
+                            check(false, "a start sound on \(event) in \(before) -> \(next.state)")
+                        }
+                    case .playSound(.stop):
+                        sounds.insert(.stop)
+                        // Only the tail's end, when the take's recording has closed, so the sound cannot land in the
+                        // take. Once, after the start sound, and never for a cancelled take or one a session end or a
+                        // capture failure ended.
+                        if case .stopping(let id, _) = before, case .tailDone = event {
+                            check(startSounded.contains(id), "a stop sound for \(id) before its start sound")
+                            check(!cancelled.contains(id), "a stop sound for \(id) after a cancel")
+                            check(!endedQuietly.contains(id), "a stop sound for \(id) after it ended quietly")
+                            check(stopSounded.insert(id).inserted, "a second stop sound for \(id)")
+                        } else {
+                            check(false, "a stop sound on \(event) in \(before)")
+                        }
                     default:
                         break
                     }
@@ -163,5 +214,9 @@ import Testing
         #expect(visited == ["idle", "arming", "recording", "stopping", "transcribing", "delivering"])
         // Enough seeds reach delivering that its rules meet the random events many times, not by chance.
         #expect(deliveringSeeds >= 9_000, "only \(deliveringSeeds) of 10,000 seeds reached delivering") // 9,272 now
+        // Both sounds are asked for, and many tails lose their stop sound to a session end or a capture failure, so the
+        // sound checks are not vacuous either.
+        #expect(sounds == [.start, .stop])
+        #expect(revokedTails >= 1_000, "only \(revokedTails) stop sounds were taken back in 10,000 seeds") // 4,800 now
     }
 }

@@ -57,7 +57,8 @@ enum AppEnvironment {
             defaults.removeObject(forKey: SpeechModel.loadedKey)
             defaults.removeObject(forKey: SpeechModel.wifiOnlyKey)
             defaults.removeObject(forKey: SessionHost.textTakesKey)
-            for key in [AppSettings.sessionMinutesKey, AppSettings.keepDaysKey, AppSettings.keepCountKey] { defaults.removeObject(forKey: key) }
+            for key in [AppSettings.sessionMinutesKey, AppSettings.keepDaysKey, AppSettings.keepCountKey,
+                        AppSettings.soundsOnKey, AppSettings.soundVolumeKey, AppSettings.soundSetKey] { defaults.removeObject(forKey: key) }
             #if DEBUG
             UserDefaults(suiteName: Brand.appGroupID)?.set(UUID().uuidString, forKey: LearnedWords.resetKey) // the keyboard's words too
             #endif

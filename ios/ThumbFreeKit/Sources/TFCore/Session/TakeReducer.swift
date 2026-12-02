@@ -124,8 +124,12 @@ public enum TakeEvent: Sendable, Equatable {
     }
 }
 
+/// The two sound cues a take asks the app for.
+public enum SoundKind: String, Codable, Sendable { case start, stop }
+
 /// What the app's session host runs, in order. `saveOutcome` and `discard` end a take: the host also stops its capture
-/// (keeping the audio for saveOutcome) and drops its engine work.
+/// (keeping the audio for saveOutcome) and drops its engine work. `playSound` only says a sound is due: the host's
+/// player decides whether and how loud.
 public enum TakeEffect: Sendable, Equatable {
     /// The take's folder and take.json (status recording). If that fails, the host skips the rest of the batch (no
     /// capture) and sends captureFailed(historyWriteFailed).
@@ -153,6 +157,14 @@ public enum TakeEffect: Sendable, Equatable {
     case discard(UUID)
     /// Show this in HostStatus.message.
     case message(TakeMessage)
+    /// A sound cue is due. The start sound comes with the take's first audio, when the mic is ready. The stop sound
+    /// comes with tailDone, after the take's recording has closed, so it cannot land in the take, and only after a
+    /// stop of ours: a release, a stop tap, the 15 minute limit or the 2 minute silence check. A cancel, a call, End
+    /// session and a capture failure end a take with none, and one that comes during the tail takes back the sound
+    /// that was owed, so the host sends sessionEnded or captureFailed before the tail's tailDone. A lost route reaches
+    /// this machine only when the host's stall check ends the session, which can be after tailDone: a route lost
+    /// during, or just before, the tail can still let the stop sound play.
+    case playSound(SoundKind)
 }
 
 /// The take state machine: a pure reducer, ported from Android's Session with its invariants and the contract's
@@ -171,6 +183,9 @@ public struct TakeReducer: Sendable, Equatable {
     private var lastTouchMs: Int? // the latest press or release handled
     private var endedIDs: [UUID] = [] // the takes this machine ended, newest last: a press naming one is ignored
     private static let endedMemory = 64 // a stale tap comes seconds after its take ends, so this is plenty
+    /// The take whose stop sound is owed. A stop of ours sets it, and the tail's end plays it. It lives here, not in
+    /// `TakeState`, because it is no phase of the take. A machine built already in stopping owes none.
+    private var stopSoundFor: UUID?
 
     public init(state: TakeState = .idle, pressedAtMs: Int? = nil, holdThresholdMs: Int = 300) {
         self.state = state
@@ -217,7 +232,7 @@ public struct TakeReducer: Sendable, Equatable {
             switch event {
             case .firstAudio:
                 state = .recording(id, lockOnReady ? .locked : .hold, warned: false)
-                return []
+                return [.playSound(.start)]
             case .release:
                 guard !lockOnReady, let heldMs else { return [] }
                 if heldMs < holdThresholdMs {
@@ -279,13 +294,24 @@ public struct TakeReducer: Sendable, Equatable {
             case .chunkTextReady(_, let partial, let done):
                 return [.savePartial(id, partial, chunksDone: done)]
             case .tailDone(_, let samples, let mayHoldSpeech):
+                // The take's recording has closed by now, so the stop sound cannot land in it. It comes first,
+                // whatever the take turns into, and it is owed once.
+                let sound: [TakeEffect] = stopSoundFor == id ? [.playSound(.stop)] : []
+                stopSoundFor = nil
                 if mayHoldSpeech {
                     state = .transcribing(id, reason: reason, samples: samples)
-                    return [.finish(id)]
+                    return sound + [.finish(id)]
                 }
                 // A silent take under 1 s leaves no trace; a longer one stays in history as No speech, with its audio.
-                if samples < Self.shortTakeSamples { return end([.discard(id), .message(.noSpeech)]) }
-                return end([.saveOutcome(id, .noSpeech, error: reason), .message(.noSpeech)])
+                if samples < Self.shortTakeSamples { return sound + end([.discard(id), .message(.noSpeech)]) }
+                return sound + end([.saveOutcome(id, .noSpeech, error: reason), .message(.noSpeech)])
+            case .sessionEnded, .captureFailed:
+                // A call, End session or a failed capture during the tail: the take still ends with its tail, but
+                // quietly. The host sends this before the tail's tailDone, so the owed sound is taken back here. A lost
+                // route comes here only once the host's stall check ends the session, which can be after tailDone, too
+                // late to take the sound back.
+                stopSoundFor = nil
+                return []
             case .cancel:
                 return end([.saveOutcome(id, .cancelled, error: reason)])
             default:
@@ -331,14 +357,18 @@ public struct TakeReducer: Sendable, Equatable {
         }
     }
 
+    /// A stop of ours: a release, a stop tap, the take limit or the silence check. It owes the stop sound, which waits
+    /// for the tail's end. A session end or a capture failure takes the take to stopping without it.
     private mutating func stop(_ id: UUID, _ reason: TakeMessage?) -> [TakeEffect] {
         state = .stopping(id, reason: reason)
+        stopSoundFor = id
         return [.startStopTail(id)] + say(reason)
     }
 
     private mutating func end(_ effects: [TakeEffect]) -> [TakeEffect] {
         if let id = state.takeID { endedIDs = Array((endedIDs + [id]).suffix(Self.endedMemory)) }
         state = .idle
+        stopSoundFor = nil // a cancel in the tail drops the sound with the take
         return effects
     }
 

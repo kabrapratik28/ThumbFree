@@ -29,13 +29,14 @@ fileprivate func at(_ state: TakeState, pressedAtMs: Int? = 0) -> TakeReducer { 
         step(TakeReducer(), .press(s1, atMs: 0), .arming(s1, lockOnReady: false), .createTake(s1), .startTakeCapture(s1))
     }
 
+    // The start sound is due the moment the mic is ready, for a hold and for a tap alike.
     @Test func firstAudioWhileHeldRecordsAHold() {
-        step(at(.arming(s1, lockOnReady: false)), .firstAudio(s1), .recording(s1, .hold, warned: false))
+        step(at(.arming(s1, lockOnReady: false)), .firstAudio(s1), .recording(s1, .hold, warned: false), .playSound(.start))
     }
 
     @Test func aTapBeforeTheFirstAudioLocksOnReady() {
         let locking = step(at(.arming(s1, lockOnReady: false)), .release(s1, atMs: 120), .arming(s1, lockOnReady: true))
-        step(locking, .firstAudio(s1), .recording(s1, .locked, warned: false))
+        step(locking, .firstAudio(s1), .recording(s1, .locked, warned: false), .playSound(.start))
     }
 
     // The 300 ms rule: 299 ms is a tap, 300 ms is a hold, timed from the press.
@@ -219,6 +220,108 @@ fileprivate func at(_ state: TakeState, pressedAtMs: Int? = 0) -> TakeReducer { 
         step(at(.stopping(s1, reason: .takeLimit)), .cancel(s1), .idle, .saveOutcome(s1, .cancelled, error: .takeLimit))
         step(at(.transcribing(s1, reason: nil, samples: 1)), .cancel(s1), .idle, .saveOutcome(s1, .cancelled, error: nil))
         step(at(delivering), .cancel(s1), delivering)
+    }
+
+    // The sounds. The reducer only says when one is due; the app's player decides whether and how loud. The stop sound
+    // comes with the tail's end, not the stop: the take's recording has closed by then, so it cannot land in the take.
+
+    /// A locked take that a tap stopped. The stop is ours, so the stop sound is owed until the tail ends.
+    func stoppedByATap() -> TakeReducer {
+        step(at(.recording(s1, .locked, warned: false)), .press(s2, atMs: 5_000), .stopping(s1, reason: nil), .startStopTail(s1))
+    }
+
+    @Test func aStopTapPlaysTheStopSoundWhenTheTailEnds() {
+        // The tap's own release comes during the tail and changes nothing.
+        let released = step(stoppedByATap(), .release(s1, atMs: 5_600), .stopping(s1, reason: nil))
+        step(released, .tailDone(s1, samples: 32_000, mayHoldSpeech: true), .transcribing(s1, reason: nil, samples: 32_000),
+             .playSound(.stop), .finish(s1))
+        // A hold whose release was lost is stopped by the next press, the same way.
+        let held = step(at(.recording(s1, .hold, warned: false)), .press(s2, atMs: 5_000), .stopping(s1, reason: nil), .startStopTail(s1))
+        step(held, .tailDone(s1, samples: 32_000, mayHoldSpeech: true), .transcribing(s1, reason: nil, samples: 32_000),
+             .playSound(.stop), .finish(s1))
+    }
+
+    @Test func aHoldsReleasePlaysTheStopSoundWhenTheTailEnds() {
+        let stopping = step(at(.recording(s1, .hold, warned: false)), .release(s1, atMs: 400), .stopping(s1, reason: nil), .startStopTail(s1))
+        step(stopping, .tailDone(s1, samples: 32_000, mayHoldSpeech: true), .transcribing(s1, reason: nil, samples: 32_000),
+             .playSound(.stop), .finish(s1))
+    }
+
+    // Whatever the take turns into, the stop sound comes first: the take's recording has closed either way.
+    @Test func aSilentTailPlaysTheStopSoundToo() {
+        let stopping = stoppedByATap()
+        step(stopping, .tailDone(s1, samples: 8_000, mayHoldSpeech: false), .idle,
+             .playSound(.stop), .discard(s1), .message(.noSpeech))
+        step(stopping, .tailDone(s1, samples: 32_000, mayHoldSpeech: false), .idle,
+             .playSound(.stop), .saveOutcome(s1, .noSpeech, error: nil), .message(.noSpeech))
+    }
+
+    // Our own stops, the 15 minute limit and the 2 minute silence check, get the stop sound too.
+    @Test func theTakeLimitAndSilenceStopsPlayTheStopSound() {
+        let stops: [(TakeEvent, TakeMessage)] = [
+            (.tick(s1, recordedMs: TakeReducer.limitMs, msSinceSpeech: 0), .takeLimit),
+            (.tick(s1, recordedMs: 130_000, msSinceSpeech: TakeReducer.lockedSilenceMs), .lockedSilence),
+        ]
+        for (tick, reason) in stops {
+            let stopping = step(at(.recording(s1, .locked, warned: false)), tick, .stopping(s1, reason: reason),
+                                .startStopTail(s1), .message(reason))
+            step(stopping, .tailDone(s1, samples: 32_000, mayHoldSpeech: true), .transcribing(s1, reason: reason, samples: 32_000),
+                 .playSound(.stop), .finish(s1))
+        }
+    }
+
+    // A session that ended (a call, a lost route, End session) or a capture that failed ends the take quietly: it keeps
+    // its audio and its tail still ends, but nothing plays.
+    @Test func aSessionEndOrCaptureFailureStopsQuietly() {
+        let locked = at(.recording(s1, .locked, warned: false))
+        let ended = step(locked, .sessionEnded(nil), .stopping(s1, reason: nil))
+        step(ended, .tailDone(s1, samples: 32_000, mayHoldSpeech: true), .transcribing(s1, reason: nil, samples: 32_000), .finish(s1))
+        step(ended, .tailDone(s1, samples: 8_000, mayHoldSpeech: false), .idle, .discard(s1), .message(.noSpeech))
+        let failed = step(locked, .captureFailed(s1, .storageFull), .stopping(s1, reason: .storageFull), .message(.storageFull))
+        step(failed, .tailDone(s1, samples: 32_000, mayHoldSpeech: true), .transcribing(s1, reason: .storageFull, samples: 32_000),
+             .finish(s1))
+        let call = step(at(.recording(s1, .hold, warned: false)), .sessionEnded(.call), .stopping(s1, reason: .call), .message(.call))
+        step(call, .tailDone(s1, samples: 32_000, mayHoldSpeech: false), .idle,
+             .saveOutcome(s1, .noSpeech, error: .call), .message(.noSpeech))
+    }
+
+    // A cancel during the tail ends the take with its audio kept, and takes the owed stop sound with it.
+    @Test func cancelWhileStoppingDropsTheStopSound() {
+        let cancelled = step(stoppedByATap(), .cancel(s1), .idle, .saveOutcome(s1, .cancelled, error: nil))
+        // The capture's tailDone can still come after the cancel: the take is over, so nothing plays.
+        #expect(cancelled.reduce(.tailDone(s1, samples: 32_000, mayHoldSpeech: true)) == (cancelled, []))
+    }
+
+    // A machine built already in stopping never saw a stop of ours, so it owes no sound.
+    @Test func aReducerBuiltInStoppingOwesNoStopSound() {
+        step(at(.stopping(s1, reason: nil)), .tailDone(s1, samples: 32_000, mayHoldSpeech: true),
+             .transcribing(s1, reason: nil, samples: 32_000), .finish(s1))
+    }
+
+    // The host sends the session's end before the capture's tailDone, so a call or End session during the tail takes
+    // back the stop sound that was owed: the take still ends with its tail, but quietly.
+    @Test func aSessionEndDuringTheTailRevokesTheStopSound() {
+        for message in [nil, TakeMessage.call] {
+            let ended = step(stoppedByATap(), .sessionEnded(message), .stopping(s1, reason: nil))
+            step(ended, .tailDone(s1, samples: 32_000, mayHoldSpeech: true), .transcribing(s1, reason: nil, samples: 32_000), .finish(s1))
+            step(ended, .tailDone(s1, samples: 8_000, mayHoldSpeech: false), .idle, .discard(s1), .message(.noSpeech))
+        }
+    }
+
+    @Test func aCaptureFailureDuringTheTailRevokesTheStopSound() {
+        let failed = step(stoppedByATap(), .captureFailed(s1, .micUnavailable), .stopping(s1, reason: nil))
+        step(failed, .tailDone(s1, samples: 32_000, mayHoldSpeech: true), .transcribing(s1, reason: nil, samples: 32_000), .finish(s1))
+        step(failed, .tailDone(s1, samples: 8_000, mayHoldSpeech: false), .idle, .discard(s1), .message(.noSpeech))
+    }
+
+    // An event for an earlier take never takes back, or plays, the live take's stop sound.
+    @Test func aStaleEventKeepsTheOwedStopSound() {
+        let stopping = stoppedByATap()
+        for stale in [TakeEvent.captureFailed(s0, .micUnavailable), .tailDone(s0, samples: 32_000, mayHoldSpeech: true)] {
+            #expect(stopping.reduce(stale) == (stopping, []))
+        }
+        step(stopping, .tailDone(s1, samples: 32_000, mayHoldSpeech: true), .transcribing(s1, reason: nil, samples: 32_000),
+             .playSound(.stop), .finish(s1))
     }
 
     // A press while busy never starts a second take, and its release is dropped.
