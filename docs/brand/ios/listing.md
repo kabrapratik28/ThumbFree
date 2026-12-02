@@ -84,10 +84,10 @@ dictation,typing,transcribe,transcription,dictate,talk,notes,write,email,memo,ty
 
 ## What's New
 
-Not asked for a first version (1.0.1 became the first, after 1.0 was rejected). For 1.0.2 [179]:
+Not asked for a first version (1.0.1 became the first, after 1.0 was rejected). For 1.1 [242]:
 
 <!-- whatsnew -->
-Going back to your app after the first tap is clearer: an arrow points at the bottom edge, and the words show how to swipe back. On iPad, ThumbFree points you to the App Switcher.
+New: start and stop sounds. Turn them on in Settings > Sounds to hear when ThumbFree starts and stops listening. Pick Drop or Tick and set the volume. They are off until you turn them on, and play at your iPhone's volume, even in silent mode.
 <!-- /whatsnew -->
 
 ## Screenshots
