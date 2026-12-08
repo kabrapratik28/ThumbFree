@@ -219,6 +219,20 @@ class TranscriptionQueueTest {
     }
 
     @Test
+    fun repetitionStopKeepsItsText() = runTest {
+        // Status 19: the engine stopped a decode that kept repeating itself, and the text before the stop is readable.
+        val queue = queue(FakeEngine(Reply("a b", "a b", status = 19)))
+
+        queue.submit("s", WAV, speech(0))
+        queue.finish("s", 1)
+        advanceUntilIdle()
+
+        assertThat(events)
+            .containsExactly("loading s", "loaded s", "chunk s 0 [a b] [a b]", "failed s TRUNCATED")
+            .inOrder()
+    }
+
+    @Test
     fun rawTextTravelsWithText() = runTest {
         val queue = queue(FakeEngine(Reply("Hello.", "hello")))
 

@@ -82,7 +82,9 @@ class FakeEngine(
             running = 0L
         }
         if (reply.dies) throw EngineDiedException()
-        return EngineResult(reply.status, reply.text, reply.rawText, reply.status == 18, false, false, 0f, 0L, reply.vadRejected)
+        // 18 and 19 both leave transcribe_was_truncated true in the native engine.
+        val truncated = reply.status == 18 || reply.status == 19
+        return EngineResult(reply.status, reply.text, reply.rawText, truncated, false, false, 0f, 0L, reply.vadRejected)
     }
 
     override fun abort(token: Long) {

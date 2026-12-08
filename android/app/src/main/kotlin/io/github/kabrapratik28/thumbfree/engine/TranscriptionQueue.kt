@@ -302,7 +302,9 @@ class TranscriptionQueue(
         }
         when (result.status) {
             0 -> if (result.vadRejected) done(job, "", "") else done(job, result.text, result.rawText, heard = true)
-            18 -> { // the native bridge keeps the text decoded before the cut
+            // 18 is a decode cut at its token limit, 19 one stopped for repeating itself; the native bridge keeps the
+            // text decoded before the stop.
+            18, 19 -> {
                 report(session) { listener.onChunkDone(session.id, job.index, result.text, result.rawText) }
                 fail(session, Code.TRUNCATED)
             }
