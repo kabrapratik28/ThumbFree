@@ -16,18 +16,17 @@ it stays off until a phone shows the saved rebuild is worth it. Encoder
 output bit-identical to fresh runs without a pool for the 3.7 s, JFK and
 29.4 s clips in any order.
 ---
- src/arch/parakeet/model.cpp  |  7 +++++++
- src/arch/parakeet/parakeet.h |  3 +++
- src/transcribe-session.h     | 10 +++++++++-
- src/transcribe.cpp           | 11 ++++++-----
- 4 files changed, 25 insertions(+), 6 deletions(-)
+ src/arch/parakeet/model.cpp   |  7 +++++++
+ src/arch/parakeet/parakeet.h  |  3 +++
+ src/transcribe-session-core.h | 17 +++++++++++++----
+ 3 files changed, 23 insertions(+), 4 deletions(-)
 
 diff --git a/src/arch/parakeet/model.cpp b/src/arch/parakeet/model.cpp
-index 746b50ba..24ec192c 100644
+index faaefd57..d6b9e653 100644
 --- a/src/arch/parakeet/model.cpp
 +++ b/src/arch/parakeet/model.cpp
-@@ -91,6 +91,13 @@ void ParakeetSession::on_scratch_released() noexcept {
-     encoder_out = nullptr;
+@@ -98,6 +98,13 @@ void ParakeetSession::on_scratch_released() noexcept {
+     stream_graph.reset();
  }
 
 +// Only with TRANSCRIBE_KEEP_SCRATCH=1, for A/B runs: the kept scheduler holds
@@ -38,13 +37,13 @@ index 746b50ba..24ec192c 100644
 +}
 +
  ParakeetModel::~ParakeetModel() {
-     // Teardown order: ctx_meta → backend_buffer → plan backends. The
-     // buffer must be freed before the backends (it holds a backend ref);
+     // Teardown order: ctx_meta → weight_storage → plan backends. The
+     // buffers must be freed before the backends (they hold a backend ref);
 diff --git a/src/arch/parakeet/parakeet.h b/src/arch/parakeet/parakeet.h
-index 14b47557..bcf14356 100644
+index 9025ff5d..8c513f3d 100644
 --- a/src/arch/parakeet/parakeet.h
 +++ b/src/arch/parakeet/parakeet.h
-@@ -321,6 +321,9 @@ struct ParakeetSession final : public transcribe_session {
+@@ -416,6 +416,9 @@ struct ParakeetSession final : public transcribe_session {
      ParakeetSession() = default;
      ~ParakeetSession() override;
      void on_scratch_released() noexcept override;
@@ -54,11 +53,11 @@ index 14b47557..bcf14356 100644
  };
 
  // ---- Multitalker (bundle) internals ----------------------------------- //
-diff --git a/src/transcribe-session.h b/src/transcribe-session.h
-index fec6ba0b..2eb19ccc 100644
---- a/src/transcribe-session.h
-+++ b/src/transcribe-session.h
-@@ -320,9 +320,17 @@ struct transcribe_session {
+diff --git a/src/transcribe-session-core.h b/src/transcribe-session-core.h
+index ada05d8d..4c7bb23e 100644
+--- a/src/transcribe-session-core.h
++++ b/src/transcribe-session-core.h
+@@ -98,9 +98,17 @@ struct SessionCore {
      // Parakeet and Voxtral Realtime use per-chunk bounded stream workspaces;
      // Moonshine Streaming's decode graph cross-attends over the complete
      // committed stream, so its workspace grows with total stream length.
@@ -74,33 +73,23 @@ index fec6ba0b..2eb19ccc 100644
 +    // TRANSCRIBE_KEEP_SCRATCH=1.
 +    virtual bool keeps_scratch() const noexcept { return false; }
 +
-     transcribe_session() = default;
-     // Frees sched / compute_ctx after the derived destructor has run. The
+     SessionCore() = default;
+     // Frees sched / compute_ctx after the derived destructors have run. The
      // scheduler owns only its own allocator buffers and references
-diff --git a/src/transcribe.cpp b/src/transcribe.cpp
-index 5cc829aa..ecfd30c2 100644
---- a/src/transcribe.cpp
-+++ b/src/transcribe.cpp
-@@ -2075,10 +2075,11 @@ extern "C" transcribe_status transcribe_stream_get_text(const struct transcribe_
- }
+@@ -122,14 +130,15 @@ struct SessionCore {
+     virtual void on_scratch_released() noexcept {}
+ };
 
- // Scope guard that calls transcribe_session::release_scratch on exit once
--// armed. Both offline entry points use it so release also happens when a
--// family hook throws and the api_guard unwinds the stack, including the path
--// where memory pressure matters most. release_scratch is noexcept, so running
--// it during unwinding is safe.
-+// armed, unless the session keeps its scratch (keeps_scratch). Both offline
-+// entry points use it so release also happens when a family hook throws and
-+// the api_guard unwinds the stack, including the path where memory pressure
-+// matters most. release_scratch is noexcept, so running it during unwinding
-+// is safe.
- namespace {
+-// Calls release_scratch on scope exit once armed, so release also happens
+-// when a family hook throws and the api_guard unwinds.
++// Calls release_scratch on scope exit once armed, unless the session keeps
++// its scratch (keeps_scratch), so release also happens when a family hook
++// throws and the api_guard unwinds.
+ struct ScratchReleaseGuard {
+     SessionCore * session = nullptr;
+     bool          armed   = false;
 
- struct scratch_release_guard {
-@@ -2086,7 +2087,7 @@ struct scratch_release_guard {
-     bool                 armed   = false;
-
-     ~scratch_release_guard() {
+     ~ScratchReleaseGuard() {
 -        if (armed && session != nullptr) {
 +        if (armed && session != nullptr && !session->keeps_scratch()) {
              session->release_scratch();

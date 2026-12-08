@@ -24,10 +24,10 @@ nothing changes but the mel's thread count.
  3 files changed, 46 insertions(+), 7 deletions(-)
 
 diff --git a/src/arch/parakeet/decoder.cpp b/src/arch/parakeet/decoder.cpp
-index 79d781d7..031b1b52 100644
+index 684e3cb9..cfc3d7eb 100644
 --- a/src/arch/parakeet/decoder.cpp
 +++ b/src/arch/parakeet/decoder.cpp
-@@ -1530,7 +1530,9 @@ transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
+@@ -1583,7 +1583,9 @@ transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
                                                 int                        frame_offset,
                                                 int                        n_threads,
                                                 std::vector<TdtToken> &    out_tokens,
@@ -38,7 +38,7 @@ index 79d781d7..031b1b52 100644
      if (enc_out == nullptr || T_enc_new <= 0 || d_enc <= 0) {
          return TRANSCRIBE_ERR_INVALID_ARG;
      }
-@@ -1589,6 +1591,9 @@ transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
+@@ -1642,6 +1644,9 @@ transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
      // Precompute encoder projections for this chunk only.
      const int          joint_h = w.joint.joint_h;
      std::vector<float> enc_proj_all;
@@ -48,7 +48,7 @@ index 79d781d7..031b1b52 100644
      const bool enc_proj_ok =
          precompute_enc_proj_session(w.joint, pg, shared_pool, nt, nt_loop, enc_out, T_enc_new, d_enc, enc_proj_all);
      if (!enc_proj_ok) {
-@@ -1615,11 +1620,17 @@ transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
+@@ -1668,11 +1673,17 @@ transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
      const int max_iters = 16 * T_enc_new + 1024;
      int       iter      = 0;
 
@@ -68,10 +68,10 @@ index 79d781d7..031b1b52 100644
              if (predictor_step_ggml(w.predictor, pg, last_token, state, next_state, scratch_x, pred_proj) == nullptr) {
                  return TRANSCRIBE_ERR_BACKEND;
 diff --git a/src/arch/parakeet/decoder.h b/src/arch/parakeet/decoder.h
-index a994e216..07915963 100644
+index ea123e5c..5b1336a7 100644
 --- a/src/arch/parakeet/decoder.h
 +++ b/src/arch/parakeet/decoder.h
-@@ -251,6 +251,10 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights & w,
+@@ -260,6 +260,10 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights &      w,
  // index of this chunk's first frame (so step_at_emit lands in
  // stream-wide coordinates). state_io must have been reset to a fresh
  // start-of-sequence state at stream_begin (last_token_io = -1).
@@ -82,7 +82,7 @@ index a994e216..07915963 100644
  transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
                                                 const float *              enc_out,
                                                 int                        T_enc_new,
-@@ -260,7 +264,9 @@ transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
+@@ -269,7 +273,9 @@ transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
                                                 int                        frame_offset,
                                                 int                        n_threads,
                                                 std::vector<TdtToken> &    out_tokens,
@@ -94,10 +94,10 @@ index a994e216..07915963 100644
  // Run CTC greedy decode end-to-end. Per-frame: logits = W @ enc[t] + b,
  // argmax; collapse rule "drop adjacent duplicates, then drop blanks"
 diff --git a/src/arch/parakeet/model.cpp b/src/arch/parakeet/model.cpp
-index aa270540..7961d873 100644
+index b8b29eed..fab3ecd5 100644
 --- a/src/arch/parakeet/model.cpp
 +++ b/src/arch/parakeet/model.cpp
-@@ -2647,7 +2647,7 @@ transcribe_status emit_buffered_chunk(ParakeetSession * pc,
+@@ -3451,7 +3451,7 @@ transcribe_status emit_buffered_chunk(ParakeetSession * pc,
      int           mel_n_mels   = 0;
      int           mel_n_frames = 0;
      if (const transcribe_status mst =
@@ -106,7 +106,7 @@ index aa270540..7961d873 100644
          mst != TRANSCRIBE_OK) {
          log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "parakeet buffered: MelFrontend::compute failed (%s)",
                  transcribe_status_string(mst));
-@@ -2764,8 +2764,22 @@ transcribe_status emit_buffered_chunk(ParakeetSession * pc,
+@@ -3599,8 +3599,22 @@ transcribe_status emit_buffered_chunk(ParakeetSession * pc,
      transcribe::configure_sched_n_threads(pc->sched, pc->n_threads);
 
      // ----- Compute -----
@@ -130,7 +130,7 @@ index aa270540..7961d873 100644
          log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "parakeet buffered: sched_graph_compute failed (%d)", static_cast<int>(gs));
          return TRANSCRIBE_ERR_BACKEND;
      }
-@@ -2870,11 +2884,16 @@ transcribe_status emit_buffered_chunk(ParakeetSession * pc,
+@@ -3713,11 +3727,16 @@ transcribe_status emit_buffered_chunk(ParakeetSession * pc,
      }
 
      // ----- Decode with carried RNN-T state -----
@@ -148,7 +148,7 @@ index aa270540..7961d873 100644
          st != TRANSCRIBE_OK) {
          return st;
      }
-@@ -2887,12 +2906,15 @@ transcribe_status emit_buffered_chunk(ParakeetSession * pc,
+@@ -3730,12 +3749,15 @@ transcribe_status emit_buffered_chunk(ParakeetSession * pc,
      pc->buf_tentative_tokens.clear();
      const int T_right = std::min(T_chunk_avail, effective_T - ctx_left_frames) - T_to_decode;
      if (!is_last_chunk && T_right > 0 && transcribe::env::flag("TRANSCRIBE_STREAM_TENTATIVE")) {

@@ -33,10 +33,10 @@ index dc6453c6..15331782 100644
      // ggml_graph_plan() has to be called before ggml_graph_compute()
      // when plan.work_size > 0, caller must allocate memory for plan.work_data
 diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
-index e8bfab1b..1f07410e 100644
+index edb900f2..e0da6c94 100644
 --- a/ggml/src/ggml-cpu/ggml-cpu.c
 +++ b/ggml/src/ggml-cpu/ggml-cpu.c
-@@ -198,6 +198,9 @@ typedef void * thread_ret_t;
+@@ -201,6 +201,9 @@ typedef void * thread_ret_t;
  #include <sys/types.h>
  #include <sys/stat.h>
  #include <unistd.h>
@@ -46,7 +46,7 @@ index e8bfab1b..1f07410e 100644
 
  #endif
 
-@@ -510,6 +513,7 @@ struct ggml_compute_state {
+@@ -519,6 +522,7 @@ struct ggml_compute_state {
      ggml_thread_t thrd;
      int  last_graph;
      bool pending;
@@ -54,7 +54,7 @@ index e8bfab1b..1f07410e 100644
  #endif
      bool cpumask[GGML_MAX_N_THREADS];
      struct ggml_threadpool * threadpool;
-@@ -3286,6 +3290,13 @@ static thread_ret_t ggml_graph_compute_secondary_thread(void* data) {
+@@ -3323,6 +3327,13 @@ static thread_ret_t ggml_graph_compute_secondary_thread(void* data) {
      struct ggml_compute_state * state = (struct ggml_compute_state *) data;
      struct ggml_threadpool * threadpool = state->threadpool;
 
@@ -68,7 +68,7 @@ index e8bfab1b..1f07410e 100644
      ggml_thread_apply_priority(threadpool->prio);
      if (ggml_thread_cpumask_is_valid(state->cpumask)) {
          ggml_thread_apply_affinity(state->cpumask);
-@@ -3431,6 +3442,28 @@ struct ggml_threadpool * ggml_threadpool_new(struct ggml_threadpool_params * tpp
+@@ -3468,6 +3479,28 @@ struct ggml_threadpool * ggml_threadpool_new(struct ggml_threadpool_params * tpp
      return ggml_threadpool_new_impl(tpp, NULL, NULL);
  }
 
@@ -98,10 +98,10 @@ index e8bfab1b..1f07410e 100644
      ggml_cpu_init();
 
 diff --git a/ggml/src/ggml-cpu/ggml-cpu.cpp b/ggml/src/ggml-cpu/ggml-cpu.cpp
-index 1df0f2bb..55e87c53 100644
+index b7e35d17..0844e9fc 100644
 --- a/ggml/src/ggml-cpu/ggml-cpu.cpp
 +++ b/ggml/src/ggml-cpu/ggml-cpu.cpp
-@@ -687,5 +687,14 @@ static void * ggml_backend_cpu_get_proc_address(ggml_backend_reg_t reg, const ch
+@@ -695,5 +695,14 @@ static void * ggml_backend_cpu_get_proc_address(ggml_backend_reg_t reg, const ch
      if (strcmp(name, "ggml_backend_cpu_set_threadpool") == 0) {
          return (void *)ggml_backend_cpu_set_threadpool;
      }

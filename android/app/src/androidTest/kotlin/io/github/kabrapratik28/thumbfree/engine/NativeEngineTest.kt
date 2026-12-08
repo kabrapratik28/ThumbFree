@@ -25,8 +25,8 @@ class NativeEngineTest {
     private val libDir = context.applicationInfo.nativeLibraryDir
 
     @Test
-    fun versionIs024() {
-        assertThat(NativeEngine.version()).isEqualTo("0.2.4")
+    fun versionIs060() {
+        assertThat(NativeEngine.version()).isEqualTo("0.6.0")
     }
 
     @Test

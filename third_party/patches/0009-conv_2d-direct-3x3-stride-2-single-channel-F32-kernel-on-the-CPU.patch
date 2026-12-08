@@ -24,10 +24,10 @@ TRANSCRIBE_CONV2D_GENERIC=1 runs the general path.
  1 file changed, 75 insertions(+)
 
 diff --git a/ggml/src/ggml-cpu/ops.cpp b/ggml/src/ggml-cpu/ops.cpp
-index ba00a0a7..fd029d22 100644
+index 72dd3e69..654bb39a 100644
 --- a/ggml/src/ggml-cpu/ops.cpp
 +++ b/ggml/src/ggml-cpu/ops.cpp
-@@ -7206,6 +7206,78 @@ static void ggml_compute_forward_conv_2d_impl(const ggml_compute_params * params
+@@ -7566,6 +7566,78 @@ static void ggml_compute_forward_conv_2d_impl(const ggml_compute_params * params
      }
  }
 
@@ -106,7 +106,7 @@ index ba00a0a7..fd029d22 100644
  void ggml_compute_forward_conv_2d(
          const ggml_compute_params * params,
          ggml_tensor * dst) {
-@@ -7213,5 +7285,8 @@ void ggml_compute_forward_conv_2d(
+@@ -7573,5 +7645,8 @@ void ggml_compute_forward_conv_2d(
      const ggml_tensor * src0 = dst->src[0];
      const ggml_tensor * src1 = dst->src[1];
 

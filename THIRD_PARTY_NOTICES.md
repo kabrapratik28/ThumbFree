@@ -10,9 +10,10 @@ credits for what it ships in Settings > About > Open-source licenses and credits
 
 | Component | Where | License |
 |---|---|---|
-| [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), the speech engine | `third_party/transcribe.cpp` (git submodule, pinned commit `7d37cea`) | MIT |
+| [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), the speech engine | `third_party/transcribe.cpp` (git submodule, pinned commit `fcdf11c`, v0.6.0) | MIT |
 | [ggml](https://github.com/ggml-org/ggml), the tensor library inside transcribe.cpp | `third_party/transcribe.cpp/ggml` | MIT |
 | [miniz](https://github.com/richgel999/miniz), inside transcribe.cpp | `third_party/transcribe.cpp/src/third_party/miniz` | MIT |
+| [Silero VAD](https://github.com/snakers4/silero-vad) v6.2.3's speech-timestamp rules, translated inside transcribe.cpp | `third_party/transcribe.cpp/src/third_party/silero_vad` | MIT |
 | ThumbFree's patches to transcribe.cpp and ggml | `third_party/patches/*.patch` | The files they change stay under MIT |
 | Silero VAD code, taken from [whisper.cpp](https://github.com/ggml-org/whisper.cpp) at `d09f61a708f3487afa956ff578e60eae5e7a233c`, changed where marked `ThumbFree:` | `android/app/src/main/cpp/vad/` | MIT (`vad/LICENSE`) |
 | [Silero VAD](https://github.com/snakers4/silero-vad) v6.2 model, in ggml form from [ggml-org/whisper-vad](https://huggingface.co/ggml-org/whisper-vad) at `9ffd54a1e1ee413ddf265af9913beaf518d1639b` | `android/app/src/main/assets/vad/ggml-silero-v6.2.0.bin` | MIT |

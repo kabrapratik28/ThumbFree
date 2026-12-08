@@ -4,9 +4,9 @@ import android.os.Parcel
 import android.os.Parcelable
 
 /**
- * One transcribe over Binder. Text, flags and timings are meaningful only for status 0, 13 and 18. [retried]: the text is
- * from Canary's second run without PnC, after the first gave none. [vadRejected]: Silero heard no speech in the chunk,
- * so it has no text (status 0).
+ * One transcribe over Binder. Text, flags and timings are meaningful only for status 0, 13, 18 and 19. [retried]: the
+ * text is from Canary's second run without PnC, after the first gave none. [vadRejected]: Silero heard no speech in the
+ * chunk, so it has no text (status 0).
  */
 class EngineResult(
     val status: Int,

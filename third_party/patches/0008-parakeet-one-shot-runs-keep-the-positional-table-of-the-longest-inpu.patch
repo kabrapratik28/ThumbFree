@@ -12,17 +12,17 @@ sines and cosines on every run (282,000 for 11 s). Each row comes from the
 same float arithmetic, so the values are bit-identical: encoder output
 identical on the 11 public clips run longest first and longest last.
 ---
- src/arch/parakeet/model.cpp  | 48 +++++++++++++++++++++++-------------
+ src/arch/parakeet/model.cpp  | 50 ++++++++++++++++++++++++------------
  src/arch/parakeet/parakeet.h |  5 ++++
- 2 files changed, 36 insertions(+), 17 deletions(-)
+ 2 files changed, 38 insertions(+), 17 deletions(-)
 
 diff --git a/src/arch/parakeet/model.cpp b/src/arch/parakeet/model.cpp
-index 6ba031dd..89632c77 100644
+index dd892599..e00ab3f0 100644
 --- a/src/arch/parakeet/model.cpp
 +++ b/src/arch/parakeet/model.cpp
-@@ -1386,26 +1386,40 @@ transcribe_status run_one_shot_inner(ParakeetSession *             pc,
-             (!is_chunked) && (pm->hparams.enc_att_context_left >= 0 && pm->hparams.enc_att_context_right >= 0);
-         const int zero_index = is_local_pe ? pm->hparams.enc_att_context_left : (pos_len - 1) / 2;
+@@ -1702,26 +1702,42 @@ transcribe_status run_one_shot_inner(ParakeetSession *             pc,
+                                  is_local_pe         ? hp_run.enc_att_context_left :
+                                                        (pos_len - 1) / 2;
 
 -        pc->pos_buf.assign(static_cast<size_t>(pos_len) * d_model, 0.0f);
 -
@@ -36,15 +36,17 @@ index 6ba031dd..89632c77 100644
 -        for (int i = 0; i < pos_len; ++i) {
 -            const float pos = static_cast<float>(zero_index - i);
 -            float *     row = pc->pos_buf.data() + static_cast<size_t>(i) * d_model;
-+        // Full attention: the rows run from position (pos_len-1)/2 down to
-+        // its negative, so every input's table is the middle of the table
-+        // for the longest input so far. That one is kept and rebuilt only
-+        // for a longer input, instead of 2 * pos_len * d_model/2 sin and cos
-+        // on every run (282,000 for 11 s); each row's arithmetic is the
-+        // same, so the values are bit-identical.
-+        const int table_len = is_local_pe ? pos_len : std::max(pos_len, pc->pos_table_len);
-+        if (is_local_pe || table_len > pc->pos_table_len) {
-+            const int table_zero = is_local_pe ? zero_index : (table_len - 1) / 2;
++        // Full attention and dense ChunkedLimited: the rows run from position
++        // (pos_len-1)/2 down to its negative, so every input's table is the
++        // middle of the table for the longest input so far. That one is kept
++        // and rebuilt only for a longer input, instead of 2 * pos_len *
++        // d_model/2 sin and cos on every run (282,000 for 11 s); each row's
++        // arithmetic is the same, so the values are bit-identical. A local
++        // or bounded-window table starts elsewhere and is built every run.
++        const bool kept      = !is_local_pe && eb.window_chunk == 0;
++        const int  table_len = kept ? std::max(pos_len, pc->pos_table_len) : pos_len;
++        if (!kept || table_len > pc->pos_table_len) {
++            const int table_zero = kept ? (table_len - 1) / 2 : zero_index;
 +            pc->pos_div_term.resize(static_cast<size_t>(d_model / 2));
 +            const float ln_10000 = std::log(10000.0f);
              for (int k = 0; k < d_model / 2; ++k) {
@@ -57,7 +59,7 @@ index 6ba031dd..89632c77 100644
 -        }
 
 -        ggml_backend_tensor_set(eb.pos_emb_in, pc->pos_buf.data(), 0, pc->pos_buf.size() * sizeof(float));
-+            std::vector<float> & table = is_local_pe ? pc->pos_buf : pc->pos_table;
++            std::vector<float> & table = kept ? pc->pos_table : pc->pos_buf;
 +            table.assign(static_cast<size_t>(table_len) * d_model, 0.0f);
 +            for (int i = 0; i < table_len; ++i) {
 +                const float pos = static_cast<float>(table_zero - i);
@@ -68,28 +70,29 @@ index 6ba031dd..89632c77 100644
 +                    row[2 * k + 1]  = std::cos(pos * div);
 +                }
 +            }
-+            if (!is_local_pe) {
++            if (kept) {
 +                pc->pos_table_len = table_len;
 +            }
 +        }
-+        const float * rows = is_local_pe ? pc->pos_buf.data() :
-+                                           pc->pos_table.data() + static_cast<size_t>((table_len - pos_len) / 2) * d_model;
++        const float * rows = kept ? pc->pos_table.data() + static_cast<size_t>((table_len - pos_len) / 2) * d_model :
++                                    pc->pos_buf.data();
 +        ggml_backend_tensor_set(eb.pos_emb_in, rows, 0, static_cast<size_t>(pos_len) * d_model * sizeof(float));
 
          transcribe::debug::dump_tensor("enc.pos_emb", eb.pos_emb_in, "encoder.pos_emb");
      }
 diff --git a/src/arch/parakeet/parakeet.h b/src/arch/parakeet/parakeet.h
-index ef070583..14b47557 100644
+index aad0efa8..9025ff5d 100644
 --- a/src/arch/parakeet/parakeet.h
 +++ b/src/arch/parakeet/parakeet.h
-@@ -252,5 +252,10 @@ struct ParakeetSession final : public transcribe_session {
-     std::vector<float>    mel_buf;
-     std::vector<float>    pos_buf;
-     std::vector<float>    pos_div_term;
+@@ -343,6 +343,11 @@ struct ParakeetSession final : public transcribe_session {
+     std::vector<float>       mel_buf;
+     std::vector<float>       pos_buf;
+     std::vector<float>       pos_div_term;
 +    // One-shot full-attention positional table: the longest pos_len built
 +    // so far, from position (pos_table_len-1)/2 down; a shorter input uses
 +    // its middle rows.
-+    std::vector<float>    pos_table;
-+    int                   pos_table_len = 0;
-     std::vector<float>    enc_host;
-     std::vector<TdtToken> raw_tokens;
++    std::vector<float>       pos_table;
++    int                      pos_table_len = 0;
+     std::vector<float>       enc_host;
+     std::vector<TdtToken>    raw_tokens;
+     // Vocabulary biasing, rebuilt only when the run's terms change.
