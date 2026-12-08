@@ -20,10 +20,10 @@ decodes.
  2 files changed, 40 insertions(+), 9 deletions(-)
 
 diff --git a/src/arch/parakeet/model.cpp b/src/arch/parakeet/model.cpp
-index 24ec192c..aa270540 100644
+index d6b9e653..b8b29eed 100644
 --- a/src/arch/parakeet/model.cpp
 +++ b/src/arch/parakeet/model.cpp
-@@ -2499,8 +2499,12 @@ void rebuild_streaming_result_text(ParakeetSession * pc, const ParakeetModel * p
+@@ -3303,8 +3303,12 @@ void rebuild_streaming_result_text(ParakeetSession * pc, const ParakeetModel * p
      pc->words.clear();
      pc->segments.clear();
      pc->full_text.clear();
@@ -37,7 +37,7 @@ index 24ec192c..aa270540 100644
          pc->has_result  = false;
          pc->result_kind = TRANSCRIBE_TIMESTAMPS_NONE;
          return;
-@@ -2514,13 +2518,15 @@ void rebuild_streaming_result_text(ParakeetSession * pc, const ParakeetModel * p
+@@ -3318,13 +3322,15 @@ void rebuild_streaming_result_text(ParakeetSession * pc, const ParakeetModel * p
      const transcribe::Tokenizer & tok        = pm->tok;
      const bool                    strip_tags = !pc->stream_run_params.keep_special_tags;
 
@@ -56,7 +56,7 @@ index 24ec192c..aa270540 100644
          transcribe_session::TokenEntry te;
          te.id    = tk.id;
          te.p     = tk.p;
-@@ -2537,8 +2543,8 @@ void rebuild_streaming_result_text(ParakeetSession * pc, const ParakeetModel * p
+@@ -3341,8 +3347,8 @@ void rebuild_streaming_result_text(ParakeetSession * pc, const ParakeetModel * p
      normalize_transcript_whitespace(pc->full_text);
      {
          std::vector<int32_t> raw_ids;
@@ -67,7 +67,7 @@ index 24ec192c..aa270540 100644
              raw_ids.push_back(tk.id);
          }
          pc->raw_text = tok.decode(raw_ids.data(), static_cast<int>(raw_ids.size()));
-@@ -2875,6 +2881,22 @@ transcribe_status emit_buffered_chunk(ParakeetSession * pc,
+@@ -3718,6 +3724,22 @@ transcribe_status emit_buffered_chunk(ParakeetSession * pc,
      pc->t_decode_us += ggml_time_us() - t_dec_start;
 
      pc->stream_dec_state.frame_offset += T_to_decode;
@@ -90,7 +90,7 @@ index 24ec192c..aa270540 100644
      advance_cursor();
      return TRANSCRIBE_OK;
  }
-@@ -3127,6 +3149,7 @@ transcribe_status stream_begin(transcribe_session *             session,
+@@ -4022,6 +4044,7 @@ transcribe_status stream_begin(transcribe_session *             session,
 
          pc->stream_pcm_buffer.clear();
          pc->raw_tokens.clear();
@@ -98,7 +98,7 @@ index 24ec192c..aa270540 100644
          pc->stream_run_params = *run_params;
          reset_streaming_decoder_state(pc, pm);
          // frame_offset starts at 0, advanced per-chunk by T_to_decode.
-@@ -3258,10 +3281,11 @@ transcribe_status stream_feed(transcribe_session *       session,
+@@ -4153,10 +4176,11 @@ transcribe_status stream_feed(transcribe_session *       session,
              }
              emitted = true;
          }
@@ -112,7 +112,7 @@ index 24ec192c..aa270540 100644
              pc->n_committed_words    = 0;
              pc->n_committed_segments = 0;
              pc->stream_revision += 1;
-@@ -3452,6 +3476,8 @@ transcribe_status stream_finalize(transcribe_session * session, transcribe_strea
+@@ -4347,6 +4371,8 @@ transcribe_status stream_finalize(transcribe_session * session, transcribe_strea
      // EOS, then append R frames of silence so the final speech frames keep
      // their trained lookahead. Synthetic samples are not counted as input.
      if (pc->buf_active) {
@@ -121,7 +121,7 @@ index 24ec192c..aa270540 100644
          const int64_t total = static_cast<int64_t>(pc->stream_pcm_buffer.size());
          // An exact C+R+k*C input leaves right context retained at EOS.
          if (pc->buf_next_audio_read < total || pc->buf_ctx_right > 0) {
-@@ -3465,7 +3491,7 @@ transcribe_status stream_finalize(transcribe_session * session, transcribe_strea
+@@ -4360,7 +4386,7 @@ transcribe_status stream_finalize(transcribe_session * session, transcribe_strea
                  return st;
              }
          }
@@ -131,10 +131,10 @@ index 24ec192c..aa270540 100644
              rebuild_streaming_result_text(pc, pm);
          }
 diff --git a/src/arch/parakeet/parakeet.h b/src/arch/parakeet/parakeet.h
-index bcf14356..24b21513 100644
+index 8c513f3d..46f517c8 100644
 --- a/src/arch/parakeet/parakeet.h
 +++ b/src/arch/parakeet/parakeet.h
-@@ -317,6 +317,11 @@ struct ParakeetSession final : public transcribe_session {
+@@ -412,6 +412,11 @@ struct ParakeetSession final : public transcribe_session {
      // per-chunk dump file naming.
      int32_t buf_chunk_step      = 0;
      bool    buf_active          = false;

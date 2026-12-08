@@ -15,13 +15,13 @@ encoder returns within 2 to 6 ms, where the run went on for another 360 to
  1 file changed, 37 insertions(+), 1 deletion(-)
 
 diff --git a/src/arch/parakeet/model.cpp b/src/arch/parakeet/model.cpp
-index 0b3b5092..6ba031dd 100644
+index ad95caaa..dd892599 100644
 --- a/src/arch/parakeet/model.cpp
 +++ b/src/arch/parakeet/model.cpp
-@@ -886,6 +886,29 @@ static void normalize_transcript_whitespace(std::string & s) {
- // sample_rate). Returned as a double — not pre-rounded — so a non-integral
- // stride doesn't quantize before the call-site multiply. Shared by both
- // result builders.
+@@ -1087,6 +1087,29 @@ static void fill_length_masks(const EncoderBuild &                    eb,
+     fill_extent(eb.pre_encode_extent_s3_in, 3);
+ }
+
 +// Points the CPU backends of `backends` at the session's abort callback
 +// (nullptr: none). ggml's CPU backend checks it after every graph node, so
 +// an abort stops the encoder within a node instead of after the run. The
@@ -45,20 +45,20 @@ index 0b3b5092..6ba031dd 100644
 +    }
 +}
 +
- static double parakeet_ms_per_enc_frame(const ParakeetHParams & hp) {
-     return 1000.0 * static_cast<double>(hp.enc_subsampling_factor) * static_cast<double>(hp.fe_hop_length) /
-            static_cast<double>(hp.fe_sample_rate);
-@@ -1163,6 +1186,9 @@ transcribe_status run_one_shot_inner(ParakeetSession *             pc,
+ // Milliseconds per encoder frame (NeMo: subsampling_factor * hop_length /
+ // sample_rate). Returned as a double — not pre-rounded — so a non-integral
+ // stride doesn't quantize before the call-site multiply. Shared by both
+@@ -1457,6 +1480,9 @@ transcribe_status run_one_shot_inner(ParakeetSession *             pc,
          return mst;
      }
      pc->t_mel_us = ggml_time_us() - t_mel_start;
 +    if (pc->poll_abort()) {
 +        return TRANSCRIBE_ERR_ABORTED;
 +    }
-
-     // Multitalker masked mode (NeMo mask_features): binarize the target
-     // speaker's per-diar-frame activity, expand 8x to feature frames from
-@@ -1416,14 +1442,24 @@ transcribe_status run_one_shot_inner(ParakeetSession *             pc,
+     // Dump the full frontend output (what NeMo's preprocessor returns)
+     // before the padding frame is dropped.
+     if (transcribe::debug::enabled()) {
+@@ -1743,14 +1769,24 @@ transcribe_status run_one_shot_inner(ParakeetSession *             pc,
      transcribe::configure_sched_n_threads(pc->sched, pc->n_threads);
 
      // ----- Compute -----

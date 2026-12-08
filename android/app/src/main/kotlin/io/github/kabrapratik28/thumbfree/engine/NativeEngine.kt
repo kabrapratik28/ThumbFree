@@ -29,8 +29,9 @@ object NativeEngine {
     /**
      * Transcribes the first [n] samples of 16 kHz mono [pcm]. [lang] is a hint such as "en", or null.
      * A bad handle or n > pcm.size returns INVALID_ARG (1). Text, flags and timings are only filled for
-     * status 0, 13 (aborted, partial) or 18 (truncated, partial); otherwise they are empty and 0. With
-     * [allowRetry], a Canary run that comes back empty runs once more without PnC ([NativeResult.retried]).
+     * status 0, 13 (aborted, partial), 18 (truncated, partial) or 19 (stopped repeating itself, partial); otherwise
+     * they are empty and 0. With [allowRetry], a Canary run that comes back empty runs once more without PnC
+     * ([NativeResult.retried]).
      * [token] names this run for [nativeAbort] (0: none); tokens must grow from run to run.
      */
     external fun nativeTranscribe(

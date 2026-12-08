@@ -11,33 +11,25 @@ pointwise matmul, make them 2-D Q8_0 matrices instead (80 MB), and load
 the F16 sources into a scratch buffer that is freed after the
 conversion. TRANSCRIBE_CONV_PW_F32=1 keeps the F32 promotion.
 ---
- src/arch/parakeet/model.cpp    | 104 ++++++++++++++++++++++++++++++---
+ src/arch/parakeet/model.cpp    | 101 ++++++++++++++++++++++++++++++---
  src/arch/parakeet/parakeet.h   |  13 +++--
  src/transcribe-load-common.cpp |  26 ++++++---
  src/transcribe-load-common.h   |   9 ++-
- 4 files changed, 129 insertions(+), 23 deletions(-)
+ 4 files changed, 127 insertions(+), 22 deletions(-)
 
 diff --git a/src/arch/parakeet/model.cpp b/src/arch/parakeet/model.cpp
-index 52fef35e..b9275fe4 100644
+index 6465575b..70a6e9ad 100644
 --- a/src/arch/parakeet/model.cpp
 +++ b/src/arch/parakeet/model.cpp
-@@ -9,6 +9,7 @@
+@@ -10,6 +10,7 @@
  // run() computes the mel front-end, runs the encoder graph, then
  // host-decodes (predictor + joint + TDT).
- 
+
 +#include "conformer/conformer.h"
  #include "decoder.h"
  #include "encoder.h"
  #include "ggml-alloc.h"
-@@ -19,6 +20,7 @@
- #include "transcribe-arch.h"
- #include "transcribe-batch-util.h"
- #include "transcribe-debug.h"
-+#include "transcribe-env.h"
- #include "transcribe-load-common.h"
- #include "transcribe-loader.h"
- #include "transcribe-log.h"
-@@ -111,6 +113,10 @@ ParakeetModel::~ParakeetModel() {
+@@ -119,6 +120,10 @@ ParakeetModel::~ParakeetModel() {
          safe_buffer_free(conv_pw_f32_buffer);
          conv_pw_f32_buffer = nullptr;
      }
@@ -48,10 +40,10 @@ index 52fef35e..b9275fe4 100644
      // Embedded-diarizer fused BN (multitalker bundle only).
      if (diar_bn_ctx != nullptr) {
          ggml_free(diar_bn_ctx);
-@@ -255,12 +261,9 @@ transcribe_status fuse_batch_norm(ParakeetModel & m) {
+@@ -358,12 +363,9 @@ transcribe_status fuse_batch_norm(ParakeetModel & m) {
      return TRANSCRIBE_OK;
  }
- 
+
 -// On a CPU primary backend, dequantize the conformer 1×1 pointwise conv
 -// weights (pw1, pw2) from F16 to F32: CPUs without native F16 arithmetic
 -// pay a per-matmul F16→F32 upconvert that erases the bandwidth win. The
@@ -64,7 +56,7 @@ index 52fef35e..b9275fe4 100644
      std::vector<load_common::ConvPwF32Slot> slots;
      slots.reserve(m.weights.blocks.size() * 2);
      for (auto & b : m.weights.blocks) {
-@@ -271,8 +274,75 @@ transcribe_status promote_conv_pw_to_f32_on_cpu(ParakeetModel & m) {
+@@ -374,8 +376,74 @@ transcribe_status promote_conv_pw_to_f32_on_cpu(ParakeetModel & m) {
              slots.push_back({ &b.conv_pw2_w, b.conv_pw2_w });
          }
      }
@@ -75,11 +67,10 @@ index 52fef35e..b9275fe4 100644
 +
 +// Whether the CPU promotion makes the pointwise weights Q8_0 rather than
 +// F32: F32 runs them through the F32 matmul at a quarter of the int8
-+// kernels' throughput. Q8_0 needs the direct mul_mat path (the im2col
-+// fallback wants the 3-D kernel) and input channels in whole Q8_0
-+// blocks. TRANSCRIBE_CONV_PW_F32=1 keeps F32. The encoder reads
-+// TRANSCRIBE_CONV_NO_DIRECT_PW again at every graph build, so it must
-+// not change after load: im2col cannot use these 2-D Q8_0 weights.
++// kernels' throughput. Q8_0 needs input channels in whole Q8_0 blocks; the
++// 2-D copies always take the direct mul_mat path (the conformer sends any
++// 2-D kernel there). TRANSCRIBE_CONV_PW_F32=1 keeps F32, and so does a
++// backend whose pointwise convs run through im2col (detect_direct_pw).
 +bool conv_pw_to_q8_0(ParakeetModel & m) {
 +    const auto slots = conv_pw_f16_slots(m);
 +    if (slots.empty() || m.plan.primary_kind != BackendKind::Cpu || transcribe::env::flag("TRANSCRIBE_CONV_PW_F32") ||
@@ -119,8 +110,8 @@ index 52fef35e..b9275fe4 100644
 +}
 +
 +// One buffer of `buft` holding exactly `tensors` (unallocated ctx_meta
-+// tensors, which ggml_backend_alloc_ctx_tensors then skips). nullptr on
-+// failure.
++// tensors, which load_common::load_weights then neither maps nor
++// allocates, but fills). nullptr on failure.
 +ggml_backend_buffer_t alloc_tensors(ggml_backend_buffer_type_t buft, const std::vector<ggml_tensor *> & tensors) {
 +    const size_t align = ggml_backend_buft_get_alignment(buft);
 +    size_t       size  = 0;
@@ -140,16 +131,16 @@ index 52fef35e..b9275fe4 100644
 +    }
 +    return buf;
  }
- 
+
  // Default variant string when the GGUF did not carry stt.variant.
-@@ -527,7 +597,23 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
+@@ -672,6 +740,23 @@ transcribe_status load_weights(Loader & loader, const transcribe_model_load_para
      m->backend         = ggml_backend_name(m->plan.primary);
      m->primary_backend = m->plan.primary;
- 
--    // Allocate a backend buffer for every tensor in ctx_meta on the
+
 +    // F16 conv pointwise weights that become Q8_0 are only read once, by
 +    // promote_conv_pw_to_f32_on_cpu, so they load into a scratch buffer
-+    // that it frees.
++    // that it frees. load_weights neither maps nor reallocates a tensor
++    // that already has storage; it streams the file bytes into it.
 +    if (conv_pw_to_q8_0(*m)) {
 +        std::vector<ggml_tensor *> sources;
 +        for (const auto & s : conv_pw_f16_slots(*m)) {
@@ -163,17 +154,16 @@ index 52fef35e..b9275fe4 100644
 +        }
 +    }
 +
-+    // Allocate a backend buffer for every other tensor in ctx_meta on the
-     // primary backend; the weight bytes are streamed in below.
-     ggml_backend_buffer_t weights_buffer = ggml_backend_alloc_ctx_tensors(m->ctx_meta, m->plan.primary);
-     if (weights_buffer == nullptr) {
+     if (const transcribe_status st = transcribe::load_common::load_weights(
+             loader.path(), gguf_data, m->ctx_meta, m->plan, params, "parakeet", m->weight_storage);
+         st != TRANSCRIBE_OK) {
 diff --git a/src/arch/parakeet/parakeet.h b/src/arch/parakeet/parakeet.h
-index ca8479b7..e7b3c484 100644
+index fda5a191..1b389b52 100644
 --- a/src/arch/parakeet/parakeet.h
 +++ b/src/arch/parakeet/parakeet.h
-@@ -93,14 +93,15 @@ struct ParakeetModel final : public transcribe_model {
+@@ -134,14 +134,15 @@ struct ParakeetModel final : public transcribe_model {
      ggml_backend_buffer_t bn_fused_buffer = nullptr;
- 
+
      // On a CPU primary backend, the conformer 1×1 pointwise conv weights
 -    // are dequantized from F16 to F32 at load: CPUs without native F16
 -    // arithmetic (Zen 2 and earlier) pay a per-matmul F16→F32 upconvert
@@ -186,18 +176,18 @@ index ca8479b7..e7b3c484 100644
 +    // encoder cannot take that (see conv_pw_to_q8_0 in model.cpp). The
 +    // weight slot is repointed at the copy. For Q8_0 the F16 sources are
 +    // loaded into conv_pw_f16_buffer, which is freed once the copies
-+    // exist; for F32 they stay resident in backend_buffer.
++    // exist; for F32 they stay in weight_storage.
      ggml_context *        conv_pw_f32_ctx    = nullptr;
      ggml_backend_buffer_t conv_pw_f32_buffer = nullptr;
 +    ggml_backend_buffer_t conv_pw_f16_buffer = nullptr;
- 
+
      // Mel front-end, constructed once at load() from the hparams
      // (precomputes Hann window + Slaney mel filterbank).
 diff --git a/src/transcribe-load-common.cpp b/src/transcribe-load-common.cpp
-index 0f17b856..9de53506 100644
+index d6330d49..5fded452 100644
 --- a/src/transcribe-load-common.cpp
 +++ b/src/transcribe-load-common.cpp
-@@ -498,7 +498,8 @@ transcribe_status promote_conv_pw_f16_to_f32_on_cpu(const BackendPlan &
+@@ -835,7 +835,8 @@ transcribe_status promote_conv_pw_f16_to_f32_on_cpu(const BackendPlan &
                                                      const std::vector<ConvPwF32Slot> & slots,
                                                      const char *                       error_tag,
                                                      ggml_context **                    out_ctx,
@@ -207,10 +197,10 @@ index 0f17b856..9de53506 100644
      // Key off the classified primary kind, not off ACCEL/CPU ordering in
      // the backend list, so a strict-CPU request reliably triggers promotion
      // even when an ACCEL backend sorts ahead of CPU.
-@@ -523,12 +524,16 @@ transcribe_status promote_conv_pw_f16_to_f32_on_cpu(const BackendPlan &
+@@ -860,12 +861,16 @@ transcribe_status promote_conv_pw_f16_to_f32_on_cpu(const BackendPlan &
          return TRANSCRIBE_ERR_OOM;
      }
- 
+
 -    // Allocate F32 replacements in the new ctx, matching each source's
 -    // full n-d shape. Names are copied so debug dumps still find them.
 +    // Allocate the replacements in the new ctx: F32 matches each source's
@@ -227,16 +217,16 @@ index 0f17b856..9de53506 100644
          if (r == nullptr) {
              ggml_free(ctx);
              return TRANSCRIBE_ERR_OOM;
-@@ -559,6 +564,7 @@ transcribe_status promote_conv_pw_f16_to_f32_on_cpu(const BackendPlan &
- 
+@@ -896,6 +901,7 @@ transcribe_status promote_conv_pw_f16_to_f32_on_cpu(const BackendPlan &
+
      std::vector<uint8_t> f16_staging;
      std::vector<float>   f32_staging;
 +    std::vector<uint8_t> q_staging;
      for (size_t i = 0; i < slots.size(); ++i) {
          ggml_tensor * src       = slots[i].src;
          ggml_tensor * dst       = replacements[i];
-@@ -575,7 +581,13 @@ transcribe_status promote_conv_pw_f16_to_f32_on_cpu(const BackendPlan &
- 
+@@ -912,7 +918,13 @@ transcribe_status promote_conv_pw_f16_to_f32_on_cpu(const BackendPlan &
+
          ggml_backend_tensor_get(src, f16_staging.data(), 0, f16_bytes);
          f16_traits->to_float(f16_staging.data(), f32_staging.data(), n_elem);
 -        ggml_backend_tensor_set(dst, f32_staging.data(), 0, f32_bytes);
@@ -247,12 +237,12 @@ index 0f17b856..9de53506 100644
 +            ggml_quantize_chunk(dst_type, f32_staging.data(), q_staging.data(), 0, dst->ne[1], dst->ne[0], nullptr);
 +            ggml_backend_tensor_set(dst, q_staging.data(), 0, q_staging.size());
 +        }
- 
+
          *slots[i].dst_slot = dst;
      }
-@@ -584,9 +596,9 @@ transcribe_status promote_conv_pw_f16_to_f32_on_cpu(const BackendPlan &
+@@ -921,9 +933,9 @@ transcribe_status promote_conv_pw_f16_to_f32_on_cpu(const BackendPlan &
      *out_buffer = buffer;
- 
+
      log_msg(TRANSCRIBE_LOG_LEVEL_INFO,
 -            "%s: promoted %zu conv pointwise weights from F16 → F32 "
 +            "%s: promoted %zu conv pointwise weights from F16 → %s "
@@ -261,20 +251,20 @@ index 0f17b856..9de53506 100644
 +            error_tag, slots.size(), ggml_type_name(dst_type));
      return TRANSCRIBE_OK;
  }
- 
+
 diff --git a/src/transcribe-load-common.h b/src/transcribe-load-common.h
-index 4d3eb7aa..8207e040 100644
+index 86002502..14ffcd4a 100644
 --- a/src/transcribe-load-common.h
 +++ b/src/transcribe-load-common.h
-@@ -16,6 +16,7 @@
- 
+@@ -18,6 +18,7 @@
+
  #pragma once
- 
+
 +#include "ggml.h"
  #include "transcribe-backend.h"
+ #include "transcribe-mmap.h"
  #include "transcribe.h"
- 
-@@ -137,11 +138,17 @@ struct ConvPwF32Slot {
+@@ -244,11 +245,17 @@ struct ConvPwF32Slot {
  //     returns TRANSCRIBE_OK without modifying anything.
  //
  // error_tag: log prefix, e.g. "parakeet" or "cohere".
@@ -290,6 +280,6 @@ index 4d3eb7aa..8207e040 100644
 -                                                    ggml_backend_buffer_t *            out_buffer);
 +                                                    ggml_backend_buffer_t *            out_buffer,
 +                                                    ggml_type                          dst_type = GGML_TYPE_F32);
- 
+
  // Read a small F32 tensor from the GGUF file into a std::vector<float>.
  //

@@ -50,3 +50,6 @@ What each patch does, its switch back and its measurements are in `docs/decision
 - The patch authors are `ThumbFree <thumbfree@localhost>`: keep personal names and addresses out of new patches.
 - `git apply` checks each file of a multi-file input against the untouched tree, which is why the series goes in as one
   concatenated input.
+- Since v0.6.0 the loader memory-maps the weights on the CPU. A patch that gives weights a buffer of their own (0001's
+  scratch, 0002's repack buffer) allocates them before `load_common::load_weights`, which then fills them. A buffer that
+  takes only whole-tensor writes, such as ggml's repack buffer, may hold no tensor over `k_stream_chunk_bytes`.

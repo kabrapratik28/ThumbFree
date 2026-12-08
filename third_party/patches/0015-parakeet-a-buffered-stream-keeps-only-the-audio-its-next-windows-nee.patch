@@ -18,10 +18,10 @@ before, for an untrimmed reference.
  2 files changed, 22 insertions(+), 3 deletions(-)
 
 diff --git a/src/arch/parakeet/model.cpp b/src/arch/parakeet/model.cpp
-index 7961d873..9e19137c 100644
+index fab3ecd5..a8daf02b 100644
 --- a/src/arch/parakeet/model.cpp
 +++ b/src/arch/parakeet/model.cpp
-@@ -2619,7 +2619,7 @@ transcribe_status emit_buffered_chunk(ParakeetSession * pc,
+@@ -3423,7 +3423,7 @@ transcribe_status emit_buffered_chunk(ParakeetSession * pc,
      std::vector<float> window_pcm(static_cast<size_t>(total_now), 0.0f);
      const int64_t      buf_size = static_cast<int64_t>(pc->stream_pcm_buffer.size());
      for (int64_t i = 0; i < total_now; ++i) {
@@ -30,7 +30,7 @@ index 7961d873..9e19137c 100644
          if (src >= 0 && src < buf_size) {
              window_pcm[static_cast<size_t>(i)] = pc->stream_pcm_buffer[static_cast<size_t>(src)];
          }
-@@ -2850,6 +2850,16 @@ transcribe_status emit_buffered_chunk(ParakeetSession * pc,
+@@ -3693,6 +3693,16 @@ transcribe_status emit_buffered_chunk(ParakeetSession * pc,
          pc->buf_next_audio_read += num_new_samples;
          pc->buf_chunk_step += 1;
          pc->buf_initialized = true;
@@ -47,7 +47,7 @@ index 7961d873..9e19137c 100644
      };
 
      if (T_enc_full <= ctx_left_frames) {
-@@ -3168,6 +3178,8 @@ transcribe_status stream_begin(transcribe_session *             session,
+@@ -4063,6 +4073,8 @@ transcribe_status stream_begin(transcribe_session *             session,
          pc->buf_initialized     = false;
          pc->buf_chunk_step      = 0;
          pc->buf_active          = true;
@@ -56,7 +56,7 @@ index 7961d873..9e19137c 100644
 
          pc->stream_pcm_buffer.clear();
          pc->raw_tokens.clear();
-@@ -3294,7 +3306,7 @@ transcribe_status stream_feed(transcribe_session *       session,
+@@ -4189,7 +4201,7 @@ transcribe_status stream_feed(transcribe_session *       session,
                                                             static_cast<int64_t>(pc->buf_samples_chunk) +
                                                                 static_cast<int64_t>(pc->buf_samples_right);
              const int64_t need_end = pc->buf_next_audio_read + num_new;
@@ -65,7 +65,7 @@ index 7961d873..9e19137c 100644
                  break;
              }
              if (const transcribe_status st = emit_buffered_chunk(pc, pm, num_new, /*is_last_chunk=*/false);
-@@ -3500,7 +3512,7 @@ transcribe_status stream_finalize(transcribe_session * session, transcribe_strea
+@@ -4395,7 +4407,7 @@ transcribe_status stream_finalize(transcribe_session * session, transcribe_strea
      if (pc->buf_active) {
          const bool had_tentative = !pc->buf_tentative_tokens.empty();
          pc->buf_tentative_tokens.clear();  // finalize commits every token it keeps
@@ -74,7 +74,7 @@ index 7961d873..9e19137c 100644
          // An exact C+R+k*C input leaves right context retained at EOS.
          if (pc->buf_next_audio_read < total || pc->buf_ctx_right > 0) {
              if (pc->poll_abort()) {
-@@ -3619,6 +3631,7 @@ transcribe_status stream_finalize(transcribe_session * session, transcribe_strea
+@@ -4514,6 +4526,7 @@ transcribe_status stream_finalize(transcribe_session * session, transcribe_strea
  void stream_reset(transcribe_session * session) {
      auto * pc = static_cast<ParakeetSession *>(session);
      pc->stream_pcm_buffer.clear();  // keep the allocation
@@ -83,10 +83,10 @@ index 7961d873..9e19137c 100644
  }
 
 diff --git a/src/arch/parakeet/parakeet.h b/src/arch/parakeet/parakeet.h
-index 24b21513..acb7f8cf 100644
+index 46f517c8..dd2d93d9 100644
 --- a/src/arch/parakeet/parakeet.h
 +++ b/src/arch/parakeet/parakeet.h
-@@ -317,6 +317,12 @@ struct ParakeetSession final : public transcribe_session {
+@@ -412,6 +412,12 @@ struct ParakeetSession final : public transcribe_session {
      // per-chunk dump file naming.
      int32_t buf_chunk_step      = 0;
      bool    buf_active          = false;

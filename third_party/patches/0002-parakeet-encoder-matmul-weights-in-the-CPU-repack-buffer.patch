@@ -13,20 +13,20 @@ threads in chunks. The decoder reads its weights back, which a repacked
 buffer cannot do, so its tensors stay in the default buffer.
 TRANSCRIBE_NO_REPACK=1 keeps every weight in the default buffer.
 ---
- src/arch/parakeet/model.cpp    | 102 ++++++++++++++++++++++++++++++---
+ src/arch/parakeet/model.cpp    | 106 ++++++++++++++++++++++++++++++---
  src/arch/parakeet/parakeet.h   |   6 ++
- src/transcribe-load-common.cpp |   6 +-
- src/transcribe-load-common.h   |   7 ++-
- 4 files changed, 111 insertions(+), 10 deletions(-)
+ src/transcribe-load-common.cpp |   8 ++-
+ src/transcribe-load-common.h   |  12 +++-
+ 4 files changed, 121 insertions(+), 11 deletions(-)
 
 diff --git a/src/arch/parakeet/model.cpp b/src/arch/parakeet/model.cpp
-index b9275fe4..0b3b5092 100644
+index 70a6e9ad..ad95caaa 100644
 --- a/src/arch/parakeet/model.cpp
 +++ b/src/arch/parakeet/model.cpp
-@@ -134,6 +134,10 @@ ParakeetModel::~ParakeetModel() {
-         safe_buffer_free(backend_buffer);
-         backend_buffer = nullptr;
+@@ -138,6 +138,10 @@ ParakeetModel::~ParakeetModel() {
+         ctx_meta = nullptr;
      }
+     weight_storage.reset();
 +    if (repack_buffer != nullptr) {
 +        safe_buffer_free(repack_buffer);
 +        repack_buffer = nullptr;
@@ -34,10 +34,10 @@ index b9275fe4..0b3b5092 100644
      for (auto it = plan.scheduler_list.rbegin(); it != plan.scheduler_list.rend(); ++it) {
          safe_backend_free(*it);
      }
-@@ -298,18 +302,81 @@ bool conv_pw_to_q8_0(ParakeetModel & m) {
+@@ -399,18 +403,81 @@ bool conv_pw_to_q8_0(ParakeetModel & m) {
      return true;
  }
- 
+
 +// On a CPU primary backend, the CPU backend's CPU_REPACK buffer type for
 +// weights whose matmuls it has faster kernels for: it re-lays them out at
 +// load (Q8_0 into 4x4 dotprod or 4x8 i8mm tiles on Arm) and shares each
@@ -123,15 +123,19 @@ index b9275fe4..0b3b5092 100644
      if (st == TRANSCRIBE_OK && m.conv_pw_f32_buffer != nullptr && m.conv_pw_f16_buffer != nullptr) {
          // Every slot now points at its copy; the sources stay in ctx_meta without storage.
          for (const auto & s : slots) {
-@@ -613,6 +680,27 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
+@@ -757,6 +824,31 @@ transcribe_status load_weights(Loader & loader, const transcribe_model_load_para
          }
      }
- 
-+    // The encoder matmul weights the repack buffer type takes go there.
+
++    // The encoder matmul weights the repack buffer type takes go there, as
++    // the conv pointwise sources go to their scratch buffer above. A weight
++    // load_weights would write in pieces (see k_stream_chunk_bytes) stays
++    // out: a repack buffer takes only whole-tensor writes.
 +    if (ggml_backend_buffer_type_t buft = repack_buft(*m); buft != nullptr) {
 +        std::vector<ggml_tensor *> repacked;
 +        for (ggml_tensor * t : encoder_matmul_weights(m->weights)) {
-+            if (t != nullptr && ggml_n_dims(t) == 2 && buft_runs_matmul(m->plan.primary, buft, t->type, t->ne[0], t->ne[1])) {
++            if (t != nullptr && ggml_n_dims(t) == 2 && ggml_nbytes(t) <= load_common::k_stream_chunk_bytes &&
++                buft_runs_matmul(m->plan.primary, buft, t->type, t->ne[0], t->ne[1])) {
 +                repacked.push_back(t);
 +            }
 +        }
@@ -148,19 +152,19 @@ index b9275fe4..0b3b5092 100644
 +        }
 +    }
 +
-     // Allocate a backend buffer for every other tensor in ctx_meta on the
-     // primary backend; the weight bytes are streamed in below.
-     ggml_backend_buffer_t weights_buffer = ggml_backend_alloc_ctx_tensors(m->ctx_meta, m->plan.primary);
+     if (const transcribe_status st = transcribe::load_common::load_weights(
+             loader.path(), gguf_data, m->ctx_meta, m->plan, params, "parakeet", m->weight_storage);
+         st != TRANSCRIBE_OK) {
 diff --git a/src/arch/parakeet/parakeet.h b/src/arch/parakeet/parakeet.h
-index e7b3c484..ef070583 100644
+index 1b389b52..aad0efa8 100644
 --- a/src/arch/parakeet/parakeet.h
 +++ b/src/arch/parakeet/parakeet.h
-@@ -87,6 +87,12 @@ struct ParakeetModel final : public transcribe_model {
-     transcribe::BackendPlan plan;
-     ggml_backend_buffer_t   backend_buffer = nullptr;
- 
+@@ -128,6 +128,12 @@ struct ParakeetModel final : public transcribe_model {
+     transcribe::BackendPlan                plan;
+     transcribe::load_common::WeightStorage weight_storage;
+
 +    // On a CPU primary backend, the encoder's quantized matmul weights live
-+    // here instead of backend_buffer: a buffer of the CPU backend's repack
++    // here instead of weight_storage: a buffer of the CPU backend's repack
 +    // type, which re-lays them out at load for ggml's GEMM kernels (see
 +    // repack_buft in model.cpp). Freed in dtor.
 +    ggml_backend_buffer_t repack_buffer = nullptr;
@@ -169,10 +173,19 @@ index e7b3c484..ef070583 100644
      // computed at load time from the raw BN tensors. Freed in dtor.
      ggml_context *        bn_fused_ctx    = nullptr;
 diff --git a/src/transcribe-load-common.cpp b/src/transcribe-load-common.cpp
-index 9de53506..07489170 100644
+index 5fded452..5ffe1cdc 100644
 --- a/src/transcribe-load-common.cpp
 +++ b/src/transcribe-load-common.cpp
-@@ -499,7 +499,8 @@ transcribe_status promote_conv_pw_f16_to_f32_on_cpu(const BackendPlan &
+@@ -771,7 +771,7 @@ transcribe_status stream_tensor_data(const std::string &   path,
+     // Vulkan grows a per-device staging buffer, kept for the life of the
+     // process, to the largest single write (243 MiB for Qwen3-ASR-1.7B's token
+     // embedding), on top of ours.
+-    constexpr size_t k_stage_chunk = size_t(16) << 20;
++    constexpr size_t k_stage_chunk = k_stream_chunk_bytes;
+
+     const size_t         data_offset = gguf_get_data_offset(gguf_data);
+     std::vector<uint8_t> staging;
+@@ -836,7 +836,8 @@ transcribe_status promote_conv_pw_f16_to_f32_on_cpu(const BackendPlan &
                                                      const char *                       error_tag,
                                                      ggml_context **                    out_ctx,
                                                      ggml_backend_buffer_t *            out_buffer,
@@ -182,10 +195,10 @@ index 9de53506..07489170 100644
      // Key off the classified primary kind, not off ACCEL/CPU ordering in
      // the backend list, so a strict-CPU request reliably triggers promotion
      // even when an ACCEL backend sorts ahead of CPU.
-@@ -542,7 +543,8 @@ transcribe_status promote_conv_pw_f16_to_f32_on_cpu(const BackendPlan &
+@@ -879,7 +880,8 @@ transcribe_status promote_conv_pw_f16_to_f32_on_cpu(const BackendPlan &
          replacements.push_back(r);
      }
- 
+
 -    ggml_backend_buffer_t buffer = ggml_backend_alloc_ctx_tensors(ctx, plan.primary);
 +    ggml_backend_buffer_t buffer = buft != nullptr ? ggml_backend_alloc_ctx_tensors_from_buft(ctx, buft) :
 +                                                     ggml_backend_alloc_ctx_tensors(ctx, plan.primary);
@@ -193,10 +206,10 @@ index 9de53506..07489170 100644
          log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "%s: conv_pw f32 promotion buffer alloc failed", error_tag);
          ggml_free(ctx);
 diff --git a/src/transcribe-load-common.h b/src/transcribe-load-common.h
-index 8207e040..7c203ea0 100644
+index 14ffcd4a..632cb5c5 100644
 --- a/src/transcribe-load-common.h
 +++ b/src/transcribe-load-common.h
-@@ -27,6 +27,8 @@ struct ggml_backend;
+@@ -30,6 +30,8 @@ struct ggml_backend;
  typedef struct ggml_backend * ggml_backend_t;
  struct ggml_backend_buffer;
  typedef struct ggml_backend_buffer * ggml_backend_buffer_t;
@@ -205,7 +218,19 @@ index 8207e040..7c203ea0 100644
  struct ggml_backend_device;
  typedef struct ggml_backend_device * ggml_backend_dev_t;
  struct ggml_context;
-@@ -143,12 +145,15 @@ struct ConvPwF32Slot {
+@@ -194,6 +196,11 @@ transcribe_status allocate_copied_weights(ggml_context *      ctx_meta,
+ // I/O or tensor-not-found failure. On failure ctx_meta's tensors
+ // may be partially populated; the caller should discard the
+ // whole model state on error.
++// stream_tensor_data uploads a tensor in a non-host buffer in pieces of at
++// most this many bytes. A buffer that takes only whole-tensor writes (ggml's
++// CPU repack buffers) must hold no bigger tensor.
++constexpr size_t k_stream_chunk_bytes = size_t(16) << 20;
++
+ transcribe_status stream_tensor_data(const std::string &   path,
+                                      const gguf_context *  gguf_data,
+                                      ggml_context *        ctx_meta,
+@@ -250,12 +257,15 @@ struct ConvPwF32Slot {
  // (Q8_0) makes each replacement a 2-D [ne0*ne1, ne2] matrix instead, whose
  // rows (the input channels) must be a whole number of blocks; that suits
  // callers that use the weight as a direct mul_mat operand, not im2col.
@@ -219,6 +244,6 @@ index 8207e040..7c203ea0 100644
 -                                                    ggml_type                          dst_type = GGML_TYPE_F32);
 +                                                    ggml_type                          dst_type = GGML_TYPE_F32,
 +                                                    ggml_backend_buffer_type_t         buft     = nullptr);
- 
+
  // Read a small F32 tensor from the GGUF file into a std::vector<float>.
  //

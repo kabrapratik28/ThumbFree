@@ -243,9 +243,11 @@ bool blank(const char* text) {
     return true;
 }
 
-// A run left a result in the session: full, or partial when aborted or cut short.
+// A run left a result in the session: full, or partial when aborted or cut short (18: at its token budget, 19: because
+// the decode started repeating itself; both leave transcribe_was_truncated true).
 bool has_result(transcribe_status status) {
-    return status == TRANSCRIBE_OK || status == TRANSCRIBE_ERR_ABORTED || status == TRANSCRIBE_ERR_OUTPUT_TRUNCATED;
+    return status == TRANSCRIBE_OK || status == TRANSCRIBE_ERR_ABORTED || status == TRANSCRIBE_ERR_OUTPUT_TRUNCATED ||
+           status == TRANSCRIBE_ERR_OUTPUT_REPETITION;
 }
 
 // NewStringUTF takes modified UTF-8 and CheckJNI aborts on malformed input (for example a character

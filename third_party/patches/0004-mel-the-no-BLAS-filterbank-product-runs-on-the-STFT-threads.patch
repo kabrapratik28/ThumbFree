@@ -1,30 +1,24 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: ThumbFree <thumbfree@localhost>
 Date: Fri, 25 Sep 2026 22:16:32 -0700
-Subject: [PATCH] mel: the no-BLAS filterbank skips zero groups and runs on the
- STFT threads
+Subject: [PATCH] mel: the no-BLAS filterbank product runs on the STFT threads
 
-Without Accelerate or a system BLAS (Android), the mel filterbank product
-ran on one thread over all 257 bins of all 128 filters for every frame, in
-fp64: 36 million multiply-adds for 11 s of audio, about 70% of the front
-end's time. A triangular filter spans a few bins, so each row now skips its
-leading and trailing all-zero groups of 4 bins (bit-identical: a zero group
-adds exactly +0.0 to a sum that starts at +0.0), and each frame's product
-and log run on its STFT thread right after its FFT. The threads now take
-frames in chunks from a shared counter instead of a fixed stride, so a
-thread on a phone's little core no longer holds the others up. On a Mac
-armv8.6-like build the front end takes 1.00 ms instead of 9.4 ms for JFK
-and 2.4 ms instead of 24.5 ms for 29.4 s, with the mel bit-identical on the
-11 public clips. TRANSCRIBE_MEL_DENSE=1 runs the old path for A/B runs: a
-fixed stride over frames, then every group summed on one thread after the
-FFT.
+Without Accelerate or a system BLAS (Android), the STFT ran on several
+threads and then the mel filterbank product and log ran for every frame
+on one thread after it. Each frame's product and log now run on its STFT
+thread right after its FFT, over the same non-zero bins of each filter
+(fb_lo_, fb_hi_), with the same arithmetic, so the mel is bit-identical.
+The threads now take frames in chunks from a shared counter instead of a
+fixed stride, so a thread on a phone's little core no longer holds the
+others up. TRANSCRIBE_MEL_DENSE=1 runs the path from before for A/B runs:
+a fixed stride over frames, then the product of every frame on one
+thread after the FFT.
 ---
- src/transcribe-mel.cpp | 173 ++++++++++++++++++++++++++++-------------
- src/transcribe-mel.h   |   7 ++
- 2 files changed, 128 insertions(+), 52 deletions(-)
+ src/transcribe-mel.cpp | 160 ++++++++++++++++++++++++++---------------
+ 1 file changed, 102 insertions(+), 58 deletions(-)
 
 diff --git a/src/transcribe-mel.cpp b/src/transcribe-mel.cpp
-index 085197e0..12431c14 100644
+index 811c2d7b..3900de07 100644
 --- a/src/transcribe-mel.cpp
 +++ b/src/transcribe-mel.cpp
 @@ -26,6 +26,7 @@
@@ -43,44 +37,13 @@ index 085197e0..12431c14 100644
  #include <cmath>
  #include <cstddef>
  #include <cstring>
-@@ -302,6 +304,30 @@ MelFrontend::MelFrontend(const MelConfig & cfg) : cfg_(cfg) {
-                                     static_cast<double>(cfg.f_max), mel_fb_);
-     }
-
-+    // Non-zero group span of each filterbank row (see fb_group_lo_). The
-+    // no-BLAS product sums bins in groups of 4 from bin 0, then the last
-+    // n_freq % 4 bins one by one. A group of zero weights adds exactly
-+    // +0.0 to a sum that starts at +0.0 and only grows, so skipping the
-+    // leading and trailing zero groups leaves every sum bit-identical.
-+    {
-+        const int n_groups = n_freq_ / 4;
-+        fb_group_lo_.assign(static_cast<size_t>(cfg.num_mels), 0);
-+        fb_group_hi_.assign(static_cast<size_t>(cfg.num_mels), 0);
-+        for (int m = 0; m < cfg.num_mels && static_cast<size_t>(m + 1) * n_freq_ <= mel_fb_.size(); ++m) {
-+            const float * row = mel_fb_.data() + static_cast<size_t>(m) * n_freq_;
-+            int           lo  = -1;
-+            int           hi  = 0;
-+            for (int g = 0; g < n_groups; ++g) {
-+                if (row[4 * g] != 0.0f || row[4 * g + 1] != 0.0f || row[4 * g + 2] != 0.0f || row[4 * g + 3] != 0.0f) {
-+                    lo = lo < 0 ? g : lo;
-+                    hi = g + 1;
-+                }
-+            }
-+            fb_group_lo_[static_cast<size_t>(m)] = std::max(lo, 0);
-+            fb_group_hi_[static_cast<size_t>(m)] = hi;
-+        }
-+    }
-+
-     // Sin/cos LUT for the mixed-radix FFT. Only the non-pow2 path
-     // consumes it; pow2 sizes go through fft_radix2 (Linux) or vDSP
-     // (Apple), both of which carry their own twiddle factors.
-@@ -507,6 +533,33 @@ transcribe_status MelFrontend::compute(const float *        pcm,
-         }
+@@ -547,6 +549,33 @@ transcribe_status MelFrontend::compute(const float *        pcm,
+         run_on_threads(stft_threads, worker);
      };
 
 +    // TRANSCRIBE_MEL_DENSE=1 runs the path from before these changes: a
-+    // fixed stride over frames, then every filterbank group of every frame
-+    // summed on one thread after the FFT.
++    // fixed stride over frames, then the filterbank product of every frame
++    // on one thread after the FFT.
 +    const bool dense = transcribe::env::flag("TRANSCRIBE_MEL_DENSE");
 +
 +    // fn(t) for every frame, on the STFT threads, which take frames in
@@ -108,7 +71,7 @@ index 085197e0..12431c14 100644
      if (!n_fft_is_pow2) {
          // Fused worker: window mul → mixed-radix FFT → power → mel
          // matmul + log → log_mel, all fp32, all per-frame on this thread.
-@@ -556,11 +609,51 @@ transcribe_status MelFrontend::compute(const float *        pcm,
+@@ -602,11 +631,56 @@ transcribe_status MelFrontend::compute(const float *        pcm,
          };
          run_threaded(worker);
      } else {
@@ -120,29 +83,34 @@ index 085197e0..12431c14 100644
 +        // one each frame's product and log follow its FFT (mel_frame).
          std::vector<float> power(static_cast<size_t>(n_frames) * static_cast<size_t>(n_freq));
 
-+        // Without a BLAS, one frame's filterbank product and log: over each
-+        // row's non-zero groups (fb_group_lo_), bit-identical to summing
-+        // every group of every row. It runs on the STFT thread right after
-+        // the frame's FFT, or with TRANSCRIBE_MEL_DENSE=1 for every frame
-+        // on one thread after the FFT, summing every group, as before.
++        // Without a BLAS, one frame's filterbank product (over each row's
++        // non-zero bins, fb_lo_) and log. It runs on the STFT thread right
++        // after the frame's FFT, or with TRANSCRIBE_MEL_DENSE=1 for every
++        // frame on one thread after the FFT. Either way each value is the
++        // same arithmetic, so the mel is bit-identical.
 +        [[maybe_unused]] const auto mel_frame = [&](int t) {
 +            const float * pwr = power.data() + static_cast<size_t>(t) * n_freq;
 +            for (int m = 0; m < n_mels; ++m) {
 +                const float * fb_row = mel_fb_.data() + static_cast<size_t>(m) * n_freq;
++                const int     k_hi   = fb_hi_[static_cast<size_t>(m)];
 +                double        sum    = 0.0;
-+                const int     k_lo   = dense ? 0 : 4 * fb_group_lo_[static_cast<size_t>(m)];
-+                const int     k_hi   = dense ? 4 * (n_freq / 4) : 4 * fb_group_hi_[static_cast<size_t>(m)];
-+                for (int k = k_lo; k < k_hi; k += 4) {
++                int           k      = fb_lo_[static_cast<size_t>(m)];
++                for (; k < k_hi && k < n_freq - 3; k += 4) {
 +                    sum += static_cast<double>(fb_row[k]) * static_cast<double>(pwr[k]) +
 +                           static_cast<double>(fb_row[k + 1]) * static_cast<double>(pwr[k + 1]) +
 +                           static_cast<double>(fb_row[k + 2]) * static_cast<double>(pwr[k + 2]) +
 +                           static_cast<double>(fb_row[k + 3]) * static_cast<double>(pwr[k + 3]);
 +                }
-+                for (int k = 4 * (n_freq / 4); k < n_freq; ++k) {
++                for (; k < k_hi; ++k) {
 +                    sum += static_cast<double>(fb_row[k]) * static_cast<double>(pwr[k]);
 +                }
 +                float result;
-+                if (whisper_mode) {
++                if (db_mode) {
++                    if (sum < db_floor) {
++                        sum = db_floor;
++                    }
++                    result = static_cast<float>(10.0 * std::log10(sum));
++                } else if (whisper_mode) {
 +                    if (sum < 1.0e-10) {
 +                        sum = 1.0e-10;
 +                    }
@@ -163,8 +131,8 @@ index 085197e0..12431c14 100644
  #ifdef __APPLE__
          // vDSP real-input FFT (fp64, vectorized via Accelerate SIMD).
          int log2n = 0;
-@@ -606,24 +699,27 @@ transcribe_status MelFrontend::compute(const float *        pcm,
-         vDSP_destroy_fftsetupD(fft_setup);
+@@ -659,24 +733,27 @@ transcribe_status MelFrontend::compute(const float *        pcm,
+         run_threaded(worker);
  #else
          // Hand-rolled radix-2 Cooley-Tukey FFT fallback for non-Apple.
 -        auto worker = [&](int tid) {
@@ -208,7 +176,7 @@ index 085197e0..12431c14 100644
  #endif
 
          // pow2 post-pass matmul + log → log_mel.
-@@ -661,38 +757,11 @@ transcribe_status MelFrontend::compute(const float *        pcm,
+@@ -722,44 +799,11 @@ transcribe_status MelFrontend::compute(const float *        pcm,
              }
          }
  #else
@@ -217,19 +185,25 @@ index 085197e0..12431c14 100644
 -            const float * pwr = power.data() + static_cast<size_t>(t) * n_freq;
 -            for (int m = 0; m < n_mels; ++m) {
 -                const float * fb_row = mel_fb_.data() + static_cast<size_t>(m) * n_freq;
+-                const int     k_hi   = fb_hi_[static_cast<size_t>(m)];
 -                double        sum    = 0.0;
--                int           k      = 0;
--                for (; k < n_freq - 3; k += 4) {
+-                int           k      = fb_lo_[static_cast<size_t>(m)];
+-                for (; k < k_hi && k < n_freq - 3; k += 4) {
 -                    sum += static_cast<double>(fb_row[k]) * static_cast<double>(pwr[k]) +
 -                           static_cast<double>(fb_row[k + 1]) * static_cast<double>(pwr[k + 1]) +
 -                           static_cast<double>(fb_row[k + 2]) * static_cast<double>(pwr[k + 2]) +
 -                           static_cast<double>(fb_row[k + 3]) * static_cast<double>(pwr[k + 3]);
 -                }
--                for (; k < n_freq; ++k) {
+-                for (; k < k_hi; ++k) {
 -                    sum += static_cast<double>(fb_row[k]) * static_cast<double>(pwr[k]);
 -                }
 -                float result;
--                if (whisper_mode) {
+-                if (db_mode) {
+-                    if (sum < db_floor) {
+-                        sum = db_floor;
+-                    }
+-                    result = static_cast<float>(10.0 * std::log10(sum));
+-                } else if (whisper_mode) {
 -                    if (sum < 1.0e-10) {
 -                        sum = 1.0e-10;
 -                    }
@@ -252,21 +226,3 @@ index 085197e0..12431c14 100644
              }
          }
  #endif
-diff --git a/src/transcribe-mel.h b/src/transcribe-mel.h
-index b547435e..84333093 100644
---- a/src/transcribe-mel.h
-+++ b/src/transcribe-mel.h
-@@ -183,6 +183,13 @@ class MelFrontend {
-     // vDSP, which carry their own twiddle factors). Empty when unused.
-     std::vector<float> cos_lut_;
-     std::vector<float> sin_lut_;
-+
-+    // Per mel row, the 4-bin groups [fb_group_lo_, fb_group_hi_) of the
-+    // filterbank product that can hold a non-zero weight. A triangular
-+    // filter spans a few of the 257 bins, so the no-BLAS product skips the
-+    // all-zero groups at both ends of each row.
-+    std::vector<int> fb_group_lo_;
-+    std::vector<int> fb_group_hi_;
- };
-
- }  // namespace transcribe

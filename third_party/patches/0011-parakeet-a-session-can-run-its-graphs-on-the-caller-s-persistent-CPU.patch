@@ -24,15 +24,15 @@ Without a pool nothing changes.
  src/arch/parakeet/decoder.cpp | 59 ++++++++++++++++++++++-------------
  src/arch/parakeet/decoder.h   | 11 +++++--
  src/arch/parakeet/model.cpp   | 33 ++++++++++++++++++--
- src/transcribe-session.h      |  4 +++
- src/transcribe.cpp            | 11 +++++++
- 6 files changed, 107 insertions(+), 27 deletions(-)
+ src/transcribe-asr.cpp        | 11 +++++++
+ src/transcribe-session.h      |  5 +++
+ 6 files changed, 108 insertions(+), 27 deletions(-)
 
 diff --git a/include/transcribe.h b/include/transcribe.h
-index d15a9bde..0a53a541 100644
+index f9e3e926..51887a32 100644
 --- a/include/transcribe.h
 +++ b/include/transcribe.h
-@@ -1669,6 +1669,22 @@ TRANSCRIBE_API void transcribe_set_abort_callback(struct transcribe_session * se
+@@ -1915,6 +1915,22 @@ TRANSCRIBE_API void transcribe_set_abort_callback(struct transcribe_session * se
                                                    transcribe_abort_callback   cb,
                                                    void *                      user_data);
 
@@ -56,10 +56,10 @@ index d15a9bde..0a53a541 100644
   * True if the most recent transcribe_run was aborted by the installed
   * callback returning true. Reset to false at the top of each
 diff --git a/src/arch/parakeet/decoder.cpp b/src/arch/parakeet/decoder.cpp
-index 8432daa1..79d781d7 100644
+index f42b4e67..684e3cb9 100644
 --- a/src/arch/parakeet/decoder.cpp
 +++ b/src/arch/parakeet/decoder.cpp
-@@ -476,8 +476,14 @@ struct PredGraph {
+@@ -478,8 +478,14 @@ struct PredGraph {
  // ending in the joint's pred projection (j.g_pred_w/g_pred_b), which only
  // changes when the predictor state does. Returns false if the resident
  // weights are absent or any ggml step fails (→ hard decode error).
@@ -76,7 +76,7 @@ index 8432daa1..79d781d7 100644
      if (!p.lstm_ready || !j.w_ready || j.g_pred_w == nullptr || j.g_pred_b == nullptr) {
          return false;
      }
-@@ -534,7 +540,11 @@ bool build_pred_graph(PredGraph & g, const HostPredictor & p, const HostJoint &
+@@ -536,7 +542,11 @@ bool build_pred_graph(PredGraph & g, const HostPredictor & p, const HostJoint &
      // 70-110 ms because parked workers are slow to reschedule. With one
      // thread the pool has no workers, so a step has no barrier or wake-up,
      // and ggml makes no pool per graph compute.
@@ -89,7 +89,7 @@ index 8432daa1..79d781d7 100644
          auto tp_new = (pfn_threadpool_new) cpu_backend_proc(g.backend, "ggml_threadpool_new");
          auto tp_set = (pfn_set_threadpool) cpu_backend_proc(g.backend, "ggml_backend_cpu_set_threadpool");
          if (tp_new != nullptr && tp_set != nullptr) {
-@@ -1033,26 +1043,24 @@ bool precompute_enc_proj_ggml(const HostJoint &    j,
+@@ -1036,26 +1046,24 @@ bool precompute_enc_proj_ggml(const HostJoint &    j,
  }
 
  // The encoder projection on the session's thread count nt, whatever the
@@ -123,17 +123,17 @@ index 8432daa1..79d781d7 100644
      return ok;
  }
 
-@@ -1126,7 +1134,8 @@ transcribe_status decode_tdt_greedy(const HostDecoderWeights & w,
-                                     int                        T_enc,
-                                     int                        d_enc,
-                                     int                        n_threads,
--                                    std::vector<TdtToken> &    out_tokens) {
-+                                    std::vector<TdtToken> &    out_tokens,
-+                                    ggml_threadpool_t          shared_pool) {
+@@ -1155,7 +1163,8 @@ transcribe_status decode_tdt_greedy(const HostDecoderWeights &      w,
+                                     int                             d_enc,
+                                     int                             n_threads,
+                                     std::vector<TdtToken> &         out_tokens,
+-                                    const transcribe::PhraseBoost * boost) {
++                                    const transcribe::PhraseBoost * boost,
++                                    ggml_threadpool_t               shared_pool) {
      if (enc_out == nullptr || T_enc <= 0 || d_enc <= 0) {
          return TRANSCRIBE_ERR_INVALID_ARG;
      }
-@@ -1153,7 +1162,9 @@ transcribe_status decode_tdt_greedy(const HostDecoderWeights & w,
+@@ -1182,7 +1191,9 @@ transcribe_status decode_tdt_greedy(const HostDecoderWeights &      w,
      PredGraph  pg;
      JointGraph jg;
      const int  nt_loop = resolve_loop_threads(nt);
@@ -144,7 +144,7 @@ index 8432daa1..79d781d7 100644
      if (pg.ready) {
          build_joint_graph(jg, w.joint, pg.backend);
      }
-@@ -1178,7 +1189,7 @@ transcribe_status decode_tdt_greedy(const HostDecoderWeights & w,
+@@ -1207,7 +1218,7 @@ transcribe_status decode_tdt_greedy(const HostDecoderWeights &      w,
      std::vector<float> enc_proj_all;
      const int64_t      t_enc_proj_start = ggml_time_us();
      const bool enc_proj_ok =
@@ -153,17 +153,17 @@ index 8432daa1..79d781d7 100644
      if (!enc_proj_ok) {
          log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "parakeet decoder: enc_proj graph failed");
          return TRANSCRIBE_ERR_BACKEND;
-@@ -1350,7 +1361,8 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights & w,
-                                      int                        T_enc,
-                                      int                        d_enc,
-                                      int                        n_threads,
--                                     std::vector<TdtToken> &    out_tokens) {
-+                                     std::vector<TdtToken> &    out_tokens,
-+                                     ggml_threadpool_t          shared_pool) {
+@@ -1397,7 +1408,8 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights &      w,
+                                      int                             d_enc,
+                                      int                             n_threads,
+                                      std::vector<TdtToken> &         out_tokens,
+-                                     const transcribe::PhraseBoost * boost) {
++                                     const transcribe::PhraseBoost * boost,
++                                     ggml_threadpool_t               shared_pool) {
      if (enc_out == nullptr || T_enc <= 0 || d_enc <= 0) {
          return TRANSCRIBE_ERR_INVALID_ARG;
      }
-@@ -1372,7 +1384,9 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights & w,
+@@ -1419,7 +1431,9 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights &      w,
      PredGraph  pg;
      JointGraph jg;
      const int  nt_loop = resolve_loop_threads(nt);
@@ -174,7 +174,7 @@ index 8432daa1..79d781d7 100644
      if (pg.ready) {
          build_joint_graph(jg, w.joint, pg.backend);
      }
-@@ -1391,7 +1405,7 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights & w,
+@@ -1438,7 +1452,7 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights &      w,
      std::vector<float> enc_proj_all;
      const int64_t      t_enc_proj_start = ggml_time_us();
      const bool enc_proj_ok =
@@ -183,7 +183,7 @@ index 8432daa1..79d781d7 100644
      if (!enc_proj_ok) {
          log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "parakeet decoder: enc_proj graph failed");
          return TRANSCRIBE_ERR_BACKEND;
-@@ -1515,7 +1529,8 @@ transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
+@@ -1568,7 +1582,8 @@ transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
                                                 int &                      last_token_io,
                                                 int                        frame_offset,
                                                 int                        n_threads,
@@ -193,7 +193,7 @@ index 8432daa1..79d781d7 100644
      if (enc_out == nullptr || T_enc_new <= 0 || d_enc <= 0) {
          return TRANSCRIBE_ERR_INVALID_ARG;
      }
-@@ -1547,7 +1562,9 @@ transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
+@@ -1600,7 +1615,9 @@ transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
      PredGraph  pg;
      JointGraph jg;
      const int  nt_loop = resolve_loop_threads(nt);
@@ -204,7 +204,7 @@ index 8432daa1..79d781d7 100644
      if (pg.ready) {
          build_joint_graph(jg, w.joint, pg.backend);
      }
-@@ -1573,7 +1590,7 @@ transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
+@@ -1626,7 +1643,7 @@ transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
      const int          joint_h = w.joint.joint_h;
      std::vector<float> enc_proj_all;
      const bool enc_proj_ok =
@@ -214,37 +214,38 @@ index 8432daa1..79d781d7 100644
          log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "parakeet decoder (rnnt-stream): enc_proj graph failed");
          return TRANSCRIBE_ERR_BACKEND;
 diff --git a/src/arch/parakeet/decoder.h b/src/arch/parakeet/decoder.h
-index 7ca62cef..a994e216 100644
+index 20a49be1..ea123e5c 100644
 --- a/src/arch/parakeet/decoder.h
 +++ b/src/arch/parakeet/decoder.h
-@@ -221,12 +221,15 @@ struct TdtToken {
- //
- // Returns TRANSCRIBE_OK on success; cannot fail except via invalid args
- // (validated by the family driver before this is called).
+@@ -228,13 +228,16 @@ struct TdtToken {
+ // `boost`, when non-null and non-empty, biases the token argmax toward the
+ // caller's vocabulary terms (transcribe_run_params::vocabulary); see
+ // transcribe-phrase-boost.h. Token confidences stay the model's own.
 +// shared_pool: the session's persistent CPU pool (transcribe_session_set_threads)
 +// for the decoder's graphs, or null. Also for the RNN-T variants below.
- transcribe_status decode_tdt_greedy(const HostDecoderWeights & w,
-                                     const float *              enc_out,
-                                     int                        T_enc,
-                                     int                        d_enc,
-                                     int                        n_threads,
--                                    std::vector<TdtToken> &    out_tokens);
-+                                    std::vector<TdtToken> &    out_tokens,
-+                                    ggml_threadpool_t          shared_pool = nullptr);
+ transcribe_status decode_tdt_greedy(const HostDecoderWeights &      w,
+                                     const float *                   enc_out,
+                                     int                             T_enc,
+                                     int                             d_enc,
+                                     int                             n_threads,
+                                     std::vector<TdtToken> &         out_tokens,
+-                                    const transcribe::PhraseBoost * boost = nullptr);
++                                    const transcribe::PhraseBoost * boost       = nullptr,
++                                    ggml_threadpool_t               shared_pool = nullptr);
 
  // Run RNNT greedy decode end-to-end. Same predictor + joint code as TDT,
  // but the joint emits `vocab+1` logits (no duration extras) and the step
-@@ -238,7 +241,8 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights & w,
-                                      int                        T_enc,
-                                      int                        d_enc,
-                                      int                        n_threads,
--                                     std::vector<TdtToken> &    out_tokens);
-+                                     std::vector<TdtToken> &    out_tokens,
-+                                     ggml_threadpool_t          shared_pool = nullptr);
+@@ -247,7 +250,8 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights &      w,
+                                      int                             d_enc,
+                                      int                             n_threads,
+                                      std::vector<TdtToken> &         out_tokens,
+-                                     const transcribe::PhraseBoost * boost = nullptr);
++                                     const transcribe::PhraseBoost * boost       = nullptr,
++                                     ggml_threadpool_t               shared_pool = nullptr);
 
  // Streaming variant of RNN-T greedy decode. Consumes T_enc_new encoder
  // frames (the chunk just produced) and APPENDS emitted tokens to
-@@ -255,7 +259,8 @@ transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
+@@ -264,7 +268,8 @@ transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
                                                 int &                      last_token_io,
                                                 int                        frame_offset,
                                                 int                        n_threads,
@@ -255,10 +256,10 @@ index 7ca62cef..a994e216 100644
  // Run CTC greedy decode end-to-end. Per-frame: logits = W @ enc[t] + b,
  // argmax; collapse rule "drop adjacent duplicates, then drop blanks"
 diff --git a/src/arch/parakeet/model.cpp b/src/arch/parakeet/model.cpp
-index 89632c77..746b50ba 100644
+index e00ab3f0..faaefd57 100644
 --- a/src/arch/parakeet/model.cpp
 +++ b/src/arch/parakeet/model.cpp
-@@ -909,6 +909,25 @@ static void set_cpu_abort(const std::vector<ggml_backend_t> & backends, Parakeet
+@@ -1110,6 +1110,25 @@ static void set_cpu_abort(const std::vector<ggml_backend_t> & backends, Parakeet
      }
  }
 
@@ -281,25 +282,26 @@ index 89632c77..746b50ba 100644
 +    }
 +}
 +
- static double parakeet_ms_per_enc_frame(const ParakeetHParams & hp) {
-     return 1000.0 * static_cast<double>(hp.enc_subsampling_factor) * static_cast<double>(hp.fe_hop_length) /
-            static_cast<double>(hp.fe_sample_rate);
-@@ -952,10 +971,12 @@ static transcribe_status decode_and_populate(ParakeetSession *             pc,
-         transcribe_status st = TRANSCRIBE_OK;
+ // Milliseconds per encoder frame (NeMo: subsampling_factor * hop_length /
+ // sample_rate). Returned as a double — not pre-rounded — so a non-integral
+ // stride doesn't quantize before the call-site multiply. Shared by both
+@@ -1233,11 +1252,13 @@ static transcribe_status decode_and_populate(ParakeetSession *             pc,
          switch (pm->host_decoder.head_kind) {
              case HostHeadKind::TDT:
--                st = decode_tdt_greedy(pm->host_decoder, enc, T_enc, d_enc, pc->n_threads, pc->raw_tokens);
-+                st = decode_tdt_greedy(pm->host_decoder, enc, T_enc, d_enc, pc->n_threads, pc->raw_tokens,
+                 st = decode_tdt_greedy(pm->host_decoder, enc, T_enc, d_enc, pc->n_threads, pc->raw_tokens,
+-                                       vocabulary_boost(pc, pm, params));
++                                       vocabulary_boost(pc, pm, params),
 +                                       static_cast<ggml_threadpool_t>(pc->cpu_threadpool));
                  break;
              case HostHeadKind::RNNT:
--                st = decode_rnnt_greedy(pm->host_decoder, enc, T_enc, d_enc, pc->n_threads, pc->raw_tokens);
-+                st = decode_rnnt_greedy(pm->host_decoder, enc, T_enc, d_enc, pc->n_threads, pc->raw_tokens,
+                 st = decode_rnnt_greedy(pm->host_decoder, enc, T_enc, d_enc, pc->n_threads, pc->raw_tokens,
+-                                        vocabulary_boost(pc, pm, params));
++                                        vocabulary_boost(pc, pm, params),
 +                                        static_cast<ggml_threadpool_t>(pc->cpu_threadpool));
                  break;
              case HostHeadKind::CTC:
                  st = decode_ctc_greedy(pm->host_decoder, enc, T_enc, d_enc, pc->n_threads, pc->raw_tokens);
-@@ -1179,7 +1200,7 @@ transcribe_status run_one_shot_inner(ParakeetSession *             pc,
+@@ -1473,7 +1494,7 @@ transcribe_status run_one_shot_inner(ParakeetSession *             pc,
      int           mel_n_mels   = 0;
      int           mel_n_frames = 0;
      if (const transcribe_status mst =
@@ -308,7 +310,7 @@ index 89632c77..746b50ba 100644
          mst != TRANSCRIBE_OK) {
          log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "parakeet run: MelFrontend::compute failed (%s)",
                  transcribe_status_string(mst));
-@@ -1459,7 +1480,13 @@ transcribe_status run_one_shot_inner(ParakeetSession *             pc,
+@@ -1788,7 +1809,13 @@ transcribe_status run_one_shot_inner(ParakeetSession *             pc,
      // An abort also stops the encoder between graph nodes (set_cpu_abort).
      const int64_t t_enc_start = ggml_time_us();
      set_cpu_abort(pm->plan.scheduler_list, pc);
@@ -322,26 +324,11 @@ index 89632c77..746b50ba 100644
      set_cpu_abort(pm->plan.scheduler_list, nullptr);
      if (gs == GGML_STATUS_ABORTED && pc->was_aborted) {
          return TRANSCRIBE_ERR_ABORTED;
-diff --git a/src/transcribe-session.h b/src/transcribe-session.h
-index 3aa67b69..fec6ba0b 100644
---- a/src/transcribe-session.h
-+++ b/src/transcribe-session.h
-@@ -65,6 +65,10 @@ struct transcribe_session {
-     // "library picks a sensible default" (matches the factory).
-     int n_threads = 0;
-
-+    // The caller's persistent ggml CPU thread pool (ggml_threadpool_t), or
-+    // null: see transcribe_session_set_threads.
-+    void * cpu_threadpool = nullptr;
-+
-     // Cached n_ctx value the caller passed at init time (decoder context
-     // cap in tokens). 0 means "use the model's true maximum from GGUF".
-     // A positive value lowers the ceiling to bound KV-cache memory and is
-diff --git a/src/transcribe.cpp b/src/transcribe.cpp
-index dfeb5fb4..5cc829aa 100644
---- a/src/transcribe.cpp
-+++ b/src/transcribe.cpp
-@@ -1692,6 +1692,17 @@ extern "C" void transcribe_set_abort_callback(struct transcribe_session * sessio
+diff --git a/src/transcribe-asr.cpp b/src/transcribe-asr.cpp
+index 179914d2..095982d5 100644
+--- a/src/transcribe-asr.cpp
++++ b/src/transcribe-asr.cpp
+@@ -903,6 +903,17 @@ extern "C" void transcribe_set_abort_callback(struct transcribe_session * sessio
      session->abort_userdata = user_data;
  }
 
@@ -359,3 +346,19 @@ index dfeb5fb4..5cc829aa 100644
  extern "C" bool transcribe_was_aborted(const struct transcribe_session * session) {
      if (session == nullptr) {
          return false;
+diff --git a/src/transcribe-session.h b/src/transcribe-session.h
+index 8f4ff964..1a1d326b 100644
+--- a/src/transcribe-session.h
++++ b/src/transcribe-session.h
+@@ -48,6 +48,11 @@ struct transcribe_session : transcribe::SessionCore {
+     // freed independently by the caller via transcribe_model_free().
+     bool owns_model = false;
+
++    // The caller's persistent ggml CPU thread pool (ggml_threadpool_t), or
++    // null: see transcribe_session_set_threads. The thread count itself is
++    // SessionCore::n_threads.
++    void * cpu_threadpool = nullptr;
++
+     // Cached n_ctx value the caller passed at init time (decoder context
+     // cap in tokens). 0 means "use the model's true maximum from GGUF".
+     // A positive value lowers the ceiling to bound KV-cache memory and is
