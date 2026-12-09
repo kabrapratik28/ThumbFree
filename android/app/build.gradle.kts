@@ -29,9 +29,10 @@ android {
         applicationId = brand.getProperty("applicationId")
         // -Pthumbfree.benchApp installs as <applicationId>.bench next to the regular app, for phone benchmarks.
         if (providers.gradleProperty("thumbfree.benchApp").isPresent) applicationIdSuffix = ".bench"
-        // LIVE: -Pthumbfree.wrongTargetFixture (android/tools/live-phone-check-selftest.sh only) names the test APK for
-        // the bench app while it still instruments the regular app, the APK android/tools/live-phone-check.sh must
-        // refuse before any device change.
+        // LIVE: -Pthumbfree.wrongTargetFixture (android/tools/live-phone-check-selftest.sh and
+        // engine-bench-phone-selftest.sh only) names the test APK for the bench app while it still instruments the
+        // regular app, the APK the phone scripts (live-phone-check.sh, engine-bench-phone.sh) must refuse before any
+        // device change.
         if (providers.gradleProperty("thumbfree.wrongTargetFixture").isPresent) {
             testApplicationId = brand.getProperty("applicationId") + ".bench.test"
         }
