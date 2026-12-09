@@ -11,6 +11,7 @@ import io.github.kabrapratik28.thumbfree.core.audio.Wav
 import io.github.kabrapratik28.thumbfree.engine.NativeEngine
 import io.github.kabrapratik28.thumbfree.engine.RemoteEngine
 import io.github.kabrapratik28.thumbfree.engine.VadModel
+import io.github.kabrapratik28.thumbfree.testing.EngineMemory
 import io.github.kabrapratik28.thumbfree.testing.TestModels
 import java.io.File
 import java.util.concurrent.Executors
@@ -24,7 +25,8 @@ import org.junit.runner.RunWith
 
 /**
  * Engine time, memory and transcripts in the test process, the way NativeEngineTest runs the engine.
- * Runs only with `-e engine_bench 1`, one method per command (android/tools/engine-bench.py drives it). Clips come from
+ * Runs only with `-e engine_bench 1`, one method per command (android/tools/engine-bench.py drives it, and
+ * android/tools/engine-bench-phone.sh in the .bench copy of the app on a phone). Clips come from
  * filesDir/bench/<dir>/, results go to filesDir/bench/<method>-<tag>.tsv. `-e env NAME=1,...` sets transcribe.cpp
  * environment switches before the load, so one APK can compare builds of the engine in alternating processes.
  * `-e out <folder>` puts the TSVs in filesDir/bench/<folder> instead. `-e model <GGUF file name>` picks the model in
@@ -35,12 +37,18 @@ import org.junit.runner.RunWith
 class EngineBenchTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val bench = File(context.filesDir, "bench")
+    private var loadMs = 0L // the last load()'s wall time
 
-    /** For each clip of `-e clips` (in `-e dir`): one warm-up run, then `-e runs` timed runs, one TSV row each. */
+    /**
+     * For each clip of `-e clips` (in `-e dir`): one warm-up run, then `-e runs` timed runs, one TSV row each. Every row
+     * carries this process's model load time too (load_ms), since each command is a fresh process.
+     */
     @Test
     fun speed() {
         val handle = load()
-        val rows = mutableListOf("clip\trun\tmel_ms\tencode_ms\tdecode_ms\tvm_hwm_kb\tpss_kb\tthermal\tcpus")
+        val rows = mutableListOf(
+            "clip\trun\tmel_ms\tencode_ms\tdecode_ms\tvm_hwm_kb\tpss_kb\tthermal\tcpus\tload_ms",
+        )
         val power = context.getSystemService(PowerManager::class.java)
         val cpus = File("/proc/self/status").readLines().first { it.startsWith("Cpus_allowed_list:") }
             .substringAfter(':').trim()
@@ -51,7 +59,7 @@ class EngineBenchTest {
                 assertThat(r.status).isEqualTo(0)
                 if (run > 0) {
                     rows += "$name\t$run\t${r.melMs}\t${r.encodeMs}\t${r.decodeMs}\t${r.vmHwmKb}\t${pssKb()}\t" +
-                        "${power.currentThermalStatus}\t$cpus"
+                        "${power.currentThermalStatus}\t$cpus\t$loadMs"
                 }
             }
         }
@@ -119,16 +127,24 @@ class EngineBenchTest {
      * CPU as a take's last chunk does). :engine logs each call's split (engine_stage, speech_check_wait). For A/B runs,
      * `-e seed` above 0 shuffles the timed calls of all clips, and `-e sustain_s` instead calls the clips in turn for
      * that long. The TSV holds each call's boot-clock start (for the power rails), wall time, thermal status before and
-     * after, the model file and the variant :engine loaded (its info line), and text (public clips only).
+     * after, the model file and the variant and CPU module :engine loaded (its info line), the load's wall time through
+     * :engine, :engine's PSS and peak RSS (VmHWM) read after the call, and text (public clips only).
      */
     @Test
     fun remote() = runBlocking {
         val engine = RemoteEngine(context)
         val model = model()
+        val loadStart = SystemClock.elapsedRealtime()
         assertThat(engine.load(model.path, arg("threads", "5").toInt())).isEqualTo(0)
-        val variant = Regex("variant=(\\S+)").find(engine.info())?.groupValues?.get(1).orEmpty()
+        val loadMs = SystemClock.elapsedRealtime() - loadStart
+        val info = engine.info()
+        val variant = Regex("(?<!cpu_)variant=(\\S+)").find(info)?.groupValues?.get(1).orEmpty()
+        val cpuVariant = Regex("cpu_variant=(\\S+)").find(info)?.groupValues?.get(1).orEmpty()
         val power = context.getSystemService(PowerManager::class.java)
-        val rows = mutableListOf("clip\trun\tstart_ms\twall_ms\tstatus\taudio_ms\tthermal0\tthermal1\tmodel\tvariant\ttext")
+        val rows = mutableListOf(
+            "clip\trun\tstart_ms\twall_ms\tstatus\taudio_ms\tthermal0\tthermal1\tmodel\tvariant\tcpu_variant\t" +
+                "load_ms\tengine_pss_kb\tengine_hwm_kb\ttext",
+        )
         val wavs = arg("clips", "jfk.wav").split(',').map { File(bench, "${arg("dir", "public")}/$it") }
         suspend fun call(wav: File, run: Int) { // run 0: the warm-up, not written
             delay(arg("gap_ms", "2000").toLong())
@@ -138,6 +154,7 @@ class EngineBenchTest {
             assertThat(r.status).isEqualTo(0)
             if (run > 0) rows += "${wav.name}\t$run\t$start\t${SystemClock.elapsedRealtime() - start}\t${r.status}\t" +
                 "${(wav.length() - 44) / 32}\t$thermal\t${power.currentThermalStatus}\t${model.name}\t$variant\t" +
+                "$cpuVariant\t$loadMs\t${EngineMemory.pssKb()}\t${EngineMemory.hwmKb()}\t" +
                 r.text.replace(Regex("[\t\n]"), " ")
         }
         try {
@@ -177,8 +194,9 @@ class EngineBenchTest {
         val before = pssKb()
         val start = SystemClock.elapsedRealtime()
         val handle = NativeEngine.nativeLoad(model().path, arg("threads", "4").toInt())
+        loadMs = SystemClock.elapsedRealtime() - start
         assertThat(handle).isGreaterThan(0L)
-        Log.i(TAG, "engine-bench load env=${arg("env", "")} load_ms=${SystemClock.elapsedRealtime() - start} " +
+        Log.i(TAG, "engine-bench load env=${arg("env", "")} load_ms=$loadMs " +
             "pss_before_kb=$before pss_loaded_kb=${pssKb()} ${NativeEngine.nativeInfo(handle)}")
         return handle
     }
